@@ -2,7 +2,9 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0d1117" media="(prefers-color-scheme: dark)">
   <title>I just wanted Windows on my RK3588 for class; I ended up writing an ARM64 EL2 shim</title>
   <meta name="description" content="How trying to bring an RK3588 board running Windows 11 ARM64 to class escalated into an EDK2 port, a WiFiCx driver, a WDDM 3.0 GPU stack, an ARM64 EL2 ITS shim, and a Cortex-M0 PCIe MSI doorbell forwarder.">
   <meta property="og:type" content="article">
@@ -14,7 +16,7 @@
   <meta name="twitter:title" content="I just wanted Windows on my RK3588 for class; I ended up writing an ARM64 EL2 shim">
   <meta name="twitter:description" content="How trying to bring an RK3588 board running Windows 11 ARM64 to class escalated into an EDK2 port, a WiFiCx driver, a WDDM 3.0 GPU stack, an ARM64 EL2 ITS shim, and a Cortex-M0 PCIe MSI doorbell forwarder.">
   <meta name="twitter:image" content="https://meari-prototype.github.io/rk3588-windows-el2-shim/images/gw-dashboard-127.0.0.1.png">
-  <link rel="stylesheet" href="../style.css">
+  <link rel="stylesheet" href="../style.css?v=2">
 </head>
 <body>
   <header class="site-header">
@@ -557,10 +559,16 @@ SoC Interconnect: memory-like targets only (DRAM, SYSTEM_SRAM);
       var saved = localStorage.getItem(key);
       if (saved === 'dark' || saved === 'light') root.setAttribute('data-theme', saved);
       var btn = document.getElementById('theme-toggle');
+      function syncThemeColor(cur) {
+        var metas = document.querySelectorAll('meta[name="theme-color"]');
+        var color = cur === 'dark' ? '#0d1117' : '#ffffff';
+        metas.forEach(function (m) { m.setAttribute('content', color); });
+      }
       function label() {
         var cur = root.getAttribute('data-theme');
         if (!cur) cur = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
         btn.textContent = cur === 'dark' ? 'Light' : 'Dark';
+        if (root.getAttribute('data-theme')) syncThemeColor(cur);
       }
       label();
       btn.addEventListener('click', function () {

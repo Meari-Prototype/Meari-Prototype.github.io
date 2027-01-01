@@ -2,7 +2,9 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0d1117" media="(prefers-color-scheme: dark)">
   <title>三个月前我只想带块 RK3588 去上课跑 Windows，最后我写出了 ARM64 EL2 垫片</title>
   <meta name="description" content="为了带一块 RK3588 开发板去上课跑 Windows，如何一路滚雪球写到 EDK2 移植、Wi-Fi 6 驱动、WDDM 3.0 GPU 驱动、ARM64 EL2 ITS 垫片与 PMU Cortex-M0 MSI 门铃转发。">
   <meta property="og:type" content="article">
@@ -14,7 +16,7 @@
   <meta name="twitter:title" content="三个月前我只想带块 RK3588 去上课跑 Windows，最后我写出了 ARM64 EL2 垫片">
   <meta name="twitter:description" content="为了带一块 RK3588 开发板去上课跑 Windows，如何一路滚雪球写到 EDK2 移植、Wi-Fi 6 驱动、WDDM 3.0 GPU 驱动、ARM64 EL2 ITS 垫片与 PMU Cortex-M0 MSI 门铃转发。">
   <meta name="twitter:image" content="https://meari-prototype.github.io/rk3588-windows-el2-shim/images/gw-dashboard-127.0.0.1.png">
-  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../../style.css?v=2">
 </head>
 <body>
   <header class="site-header">
@@ -561,10 +563,16 @@ ITS 的 ACE-Lite 主口            ITS 内部查表翻译 ──▶ LPI ──�
       var saved = localStorage.getItem(key);
       if (saved === 'dark' || saved === 'light') root.setAttribute('data-theme', saved);
       var btn = document.getElementById('theme-toggle');
+      function syncThemeColor(cur) {
+        var metas = document.querySelectorAll('meta[name="theme-color"]');
+        var color = cur === 'dark' ? '#0d1117' : '#ffffff';
+        metas.forEach(function (m) { m.setAttribute('content', color); });
+      }
       function label() {
         var cur = root.getAttribute('data-theme');
         if (!cur) cur = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
         btn.textContent = cur === 'dark' ? 'Light' : 'Dark';
+        if (root.getAttribute('data-theme')) syncThemeColor(cur);
       }
       label();
       btn.addEventListener('click', function () {
