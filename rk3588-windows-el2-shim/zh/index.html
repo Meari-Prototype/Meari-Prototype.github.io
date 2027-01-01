@@ -1,0 +1,594 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>三个月前我只想带块 RK3588 去上课跑 Windows，最后我写出了 ARM64 EL2 垫片</title>
+  <meta name="description" content="为了带一块 RK3588 开发板去上课跑 Windows，如何一路滚雪球写到 EDK2 移植、Wi-Fi 6 驱动、WDDM 3.0 GPU 驱动、ARM64 EL2 ITS 垫片与 PMU Cortex-M0 MSI 门铃转发。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="三个月前我只想带块 RK3588 去上课跑 Windows，最后我写出了 ARM64 EL2 垫片">
+  <meta property="og:description" content="为了带一块 RK3588 开发板去上课跑 Windows，如何一路滚雪球写到 EDK2 移植、Wi-Fi 6 驱动、WDDM 3.0 GPU 驱动、ARM64 EL2 ITS 垫片与 PMU Cortex-M0 MSI 门铃转发。">
+  <meta property="og:url" content="https://meari-prototype.github.io/rk3588-windows-el2-shim/zh/">
+  <meta property="og:image" content="https://meari-prototype.github.io/rk3588-windows-el2-shim/images/gw-dashboard-127.0.0.1.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="三个月前我只想带块 RK3588 去上课跑 Windows，最后我写出了 ARM64 EL2 垫片">
+  <meta name="twitter:description" content="为了带一块 RK3588 开发板去上课跑 Windows，如何一路滚雪球写到 EDK2 移植、Wi-Fi 6 驱动、WDDM 3.0 GPU 驱动、ARM64 EL2 ITS 垫片与 PMU Cortex-M0 MSI 门铃转发。">
+  <meta name="twitter:image" content="https://meari-prototype.github.io/rk3588-windows-el2-shim/images/gw-dashboard-127.0.0.1.png">
+  <link rel="stylesheet" href="../../style.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="../../index.html">Meari</a>
+      <nav class="nav-actions">
+        <a class="nav-link" href="../index.html">English</a>
+        <a class="nav-link" href="https://github.com/Meari-Prototype" target="_blank" rel="noopener">GitHub</a>
+        <button class="theme-btn" id="theme-toggle" type="button" aria-label="Toggle color theme">Theme</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <article>
+      <h1>三个月前我只想带块 RK3588 去上课跑 Windows，最后我写出了 ARM64 EL2 垫片</h1>
+      <div class="post-meta"><span>2027-01-01</span><span>作者：Meari</span><span>RK3588 · Windows 11 ARM64 · EDK2 · WDDM 3.0 · GIC-600 ITS</span></div>
+<blockquote>
+<p><strong>免责声明</strong>：我不懂英文——本文英文版由 Gemini 从中文翻译而来，措辞或细节上可能有误，敬请见谅。</p>
+</blockquote>
+
+<figure class="figure-wide">
+  <img src="../images/gw-dashboard-127.0.0.1.png" alt="本地 127.0.0.1:8787 编排看板：19 个大模块、601 个小模块与 7 层依赖图">
+  <figcaption>我本来只是想在教室放个 PPT，三个月后我的本地 <code>127.0.0.1:8787</code> 编排看板长成了这样（原界面为中文，截图时开了沉浸式翻译）——没有花里胡哨的“多少个 Agent 正在干活”科幻图，满屏只关心 601 个子模块、依赖连线，以及还有哪些 Bug 排在唯一一块物理开发板的队列里等着救火。点击任意图片可放大。（以及是的，左上角 <code>T584 HDMI 2.1 FRL</code> 确实已经悄悄排上队了。）</figcaption>
+</figure>
+
+<p>如果你从局外人的视角回头看我过去这几个月干的事，整件事从头到尾都透露着一股挥之不去的诡异：</p>
+
+<ul>
+<li>去上课带的不是 Mac 也不是 Windows 笔记本，而是 <strong>iPad + 妙控键盘</strong>；</li>
+<li>远控用的不是商业 P2P 远程，也不是常规的 SSH / Tailscale / VPN，而是<strong>自建中继服务器的 RustDesk</strong>（后来还顺手在上面叠了一层服务端 MFA 的 SSH 反向隧道）；</li>
+<li>远控连的不是开发者常见的 Linux 或 macOS，而是 <strong>Windows</strong>；</li>
+<li>教室网络不好时，正常人会买台轻薄本或者把文件拷到 iPad，我的解法却是：<strong>干脆把一台完整的 Windows 机器塞进书包带在身边</strong>；</li>
+<li>选硬件时不知为何选的不是 x86 迷你主机，而是 <strong>ARM64 开发板（RK3588）</strong>；</li>
+<li>这块板子没有屏幕，解决方案不是花几十块买块 8 寸便携屏，而是<strong>死磕把 iPad 当成它的显示屏</strong>；</li>
+<li>供电不用找教室插座，而是 <strong>PD 转接线 + 充电宝</strong>（自带随身 UPS）；</li>
+<li>没有 Wi-Fi 驱动时，不买 20 块钱的 USB 免驱网卡，而是<strong>自己从零写了一个完整的 Windows ARM64 Wi-Fi 6 + 蓝牙驱动</strong>（而且为了合规发射无线电，甚至去查日本总务省数据库、折腾<strong>个人技适特例</strong>）；</li>
+<li>嫌几块钱的 HDMI 诱骗器插在盒子上凸出来一大块、放包里怕撞歪接口，干脆<strong>自己写了虚拟显示器驱动 + 完整的 WDDM 3.0 GPU 驱动</strong>；</li>
+<li><strong>最终效果</strong>：书包里揣着一个几乎全能的怪盒子（可以是软路由、全闪 NAS / 硬盘盒、HDMI 视频采集卡、三屏 DP/HDMI 输出、本地 LLM 推理盒子、能跑《文明 VI》的游戏盒子、移动 Wi-Fi、Hyper-V / WSL2 沙盒或者任何怪异小玩意）加一块充电宝，坐进教室优雅地打开 <strong>iPad + 妙控键盘</strong>，开始操作本地原生 <strong>Windows ARM64</strong> 系统——<strong>兜了这么大一圈，合着我自己用开发板搓了台“苏菲”（Surface）？！</strong></li>
+</ul>
+
+<p>听起来确实像精神状态不太稳定。但如果把时间拨回 2026 年 8 月底，你会发现一个很可怕的事实：<strong>这条荒诞链路上的每一步，在迈出去的那一刻都显得局部非常合理。</strong></p>
+
+<pre><code class="language-text">[出发点] iPad Pro + 妙控键盘上课，用自建 Azure RustDesk 连家里 Windows
+   │  校园网不稳 + 限单设备
+   ▼
+把整台 Windows 揣书包里（选了 Radxa ROCK 5T + 充电宝当 UPS）
+   │  NVMe DMA 不一致，插上直接卡死
+   ▼
+打社区补丁 + 封装独立驱动防更新变砖
+   │  装不进 Windows（缺板级 UEFI、SPL 读死、12GB 内存空洞、USB 2.0 哑火）
+   ▼
+魔改 EDK2 移植固件 + 补齐网卡 / 音频 / 温控 / SPI 双启
+   │  先搓 USB-C 直连 iPad，嫌拖线改看无线热点——“Wi-Fi 在哪呢？”
+   ▼
+48 小时用 AI 肝出完整 Wi-Fi 6 + 蓝牙驱动 (rtw89-win) + 查个人技适
+   │  “HDMI 2 号口怎么不出信号？”→ 本只想放 PPT，被 GPT 1.5/10 刺痛 + AI 十倍低估
+   ▼
+80 天写出完整 WDDM 3.0 GPU 驱动 (rk3588gpu-win)
+   │  休眠小修撞 96 万次/秒 NVMe 中断风暴 → 怕废 EL2 先做完 Hyper-V / WSL2 GPU-PV
+   │  → 回头换盘通宵 8 小时拆出 3 个微软原生 Bug，仍无法与 Hyper-V 共存
+   ▼
+先开源吧 → 面对 211 万行代码治理复杂度、修真游戏 Bug
+   │  X 莫名被封转战 Discord 晒项目被点菜修 MSI → 澄清后被维护者 Mario 一句话点醒
+   ▼
+22 组硬件实测扒光 GIC-600 ITS 旁路开关：合着一开始的直觉根本没错！
+   │  之前死磕休眠时早已啃完 EL2 基建的大半壁江山
+   ▼
+跑通 EL2 ITS 垫片（NVMe 9 MSI + S4 真休眠通关）→ 唯一遗憾：仍与 Hyper-V 互斥
+   │  维护者 Mario 随口抛来一个点子：让片上闲置 MCU 核轮询 DRAM 替写 SETSPI？
+   ▼
+顺手搓出 hacky 的 PMU Cortex-M0 门铃转发（MSI + Hyper-V / VBS + S4 真休眠共存）</code></pre>
+
+<p>这篇博客不打算把过程粉饰成什么高瞻远瞩的架构蓝图——它就是一场纯正的、层层失控的底层系统工程“剃牦牛”（yak shaving）实录。下面每一节的坑、寄存器、蓝屏码、实验读数和反汇编结论，都来自过去几个月的真实仓库与日志。</p>
+
+<hr>
+
+<h2 id="零-前情提要-一路狂飙的-我一寻思-工程学">零、前情提要：一路狂飙的“我一寻思”工程学</h2>
+
+<p>故事始于 2026 年 8 月。回过头看，我一路的决策全靠一套极其危险的直觉驱动：<strong>“既然软件能搞定，就别花钱加硬件；非要加硬件，就得算性价比。先扒拉扒拉手头已有的家伙……诶，我一寻思，这有个疯狂但疑似可行的点子！”</strong>——大概是因为平时跟底层混太熟，遇到正常人看了会直接掏钱买笔记本的壁垒，我的第一反应往往是：只要硬件没坏，剩下不都是软件小问题吗？</p>
+
+<p><strong>手头已有硬件 #1：iPad Pro 2020（A12Z）+ 妙控键盘。</strong> 12.9 寸原生 120Hz ProMotion 屏幕、播远程画面动辄 8 小时起步的续航，带去上课多优雅？偏偏 iPadOS 只适合展示成品，现场做或改 PPT 非常折磨，底层文件系统和命令行也不对外开放。<strong>我一寻思</strong>：硬件底子都这么顶了，靠软件远控家里现成的 Windows 主机，疑似就能过上神仙生活。</p>
+
+<p><strong>于是先搞软件远控。</strong> 最初用免费的 StarDesk，一出门就时不时断网卡顿；<strong>我一寻思</strong>，拿 Azure 学生免费额度（东京区一台 ARM <code>Standard_B2pts_v2</code> VM，唯一固定支出每月 ~$3.65 静态 IP）自建个 <strong>RustDesk</strong> 中继、再叠层带 PAM MFA 的 SSH 反向隧道，不就稳了？可再稳的自建隧道也敌不过教室的网络现实：信号差、延迟飘，学校还诡异地限制<strong>每人同时只能一台设备连校园 Wi-Fi</strong>。</p>
+
+<p><strong>9 月底我一寻思：前面所有糟心事全是远程网络惹的祸——直接把一台本地小主机塞进书包直连，不就舒服多了？</strong> 一按性价比盘点配套，熟悉的配方又来了：</p>
+
+<ul>
+<li><strong>屏幕</strong>：市面带电池的便携屏普遍只有 2～3 小时续航、素质参差，还得操心供电和一线通；买便携屏时纠结的痛点一到我手头这块 iPad Pro 上全自动消失了，况且我还现成有块 <strong>HDMI 转 Type-C 采集卡</strong>。<strong>我一寻思</strong>，手头硬件已经俏实得紧，何必再买屏？</li>
+<li><strong>主机</strong>：性能过得去的 x86 准系统迷你主机动辄 <strong>4,000+ 元甚至 7,000～8,000+ 元</strong>（还不算暴涨的内存），体积也不算小；回头看 ARM 开发板，常见配置只要几百到一千出头还自带板载内存。况且我主力机本来就是散件 DIY 攒起来的，早年也给小米平板 5 折腾过 Windows on ARM（还提过一个<a href="https://github.com/erdilS/Port-Windows-11-Xiaomi-Pad-5/issues/389" target="_blank" rel="noopener">充电排查 issue</a>，虽然当时经验不足疑似闹了笑话）。<strong>我一寻思</strong>，这 WoA 计算核心可以！毕竟我一开始的全部期待不过是<strong>开 Gmail / Classroom、做和放 PPT 与 PDF</strong>——但凡是个现代设备，这活总干得了吧？</li>
+</ul>
+
+<p><strong>于是我选了 Radxa ROCK 5T V1.2</strong>——本来想买 8GB 版省点钱，结果当时店里缺货、只有 12GB 版能买，主板 1,825 元，连同专用金属外壳、6240B 散热器和 60W 电源全套实付 <strong>2,034 元</strong>（依然比 x86 准系统便宜一大截）；同时顺手一起买了同厂颜值很帅的硬件 KVM <strong>Radxa Linkr</strong>（本来是想给家里电脑做远程兜底——软件远控最怕重启后一去不回，偏偏我的 WD_BLACK SN770 数据盘撞上了 24H2 的 HMB 掉盘 Bug，上着课不重启不行；没想到后来全拿来给 ROCK 5T 写驱动、自动截屏和盲操救砖了）。单看 ROCK 5T 的纸面规格简直像梦中情板：8 核 RK3588、12GB LPDDR5、双 NVMe、双 2.5G 网口、Wi-Fi 6 + 蓝牙、4G 槽、双 HDMI 输出 + HDMI 输入 + Type-C DP、3.5mm 音频、温控风扇、DC 9–20V 宽压（接 PD 线配手头充电宝直接自带随身 UPS）。装进黑漆外壳往桌上一摆，竖着两根天线、巴掌大占地——体积小、价格低、功耗低，理想体验和迷你主机完全一样，看着简直完美。系统我执意装 <strong>Windows 11 IoT Enterprise LTSC 2024 ARM64（24H2，Build 26100）</strong>：选 LTSC 图它精简少更新、不让多余组件白吃内存和硬盘，缺什么再按需从微软服务器加；选 Windows 则是图日常习惯（跑 Coding Agent 时 UAC 弹窗提权顺手，之前在 Linux 下真吃过 Agent 误 <code>rm -rf</code> 的亏，逼得我写正则从工具日志里考古重建），加上教育版 Office 和不少古早实用软件原本就只有 Windows 版。</p>
+
+<p>按正常人的直觉，硬件本来全都没坏（在 Linux 下好好的），装个 Windows 总不至于每个口都要从头折腾吧？结果一装上才明白：<strong>硬件全都在那儿好端端地摆着，只不过在 Windows 眼里它们几乎全都不存在——有接口归有接口，驱动得自己写。</strong> 现在回头逐项复盘那串纸面参数，整块板子上疑似唯一真没事的，好像也就只剩那个电源口了……毕竟连 CPU 都不支持自动调频。</p>
+
+<p>如果当时知道接下来 90 天要还多少债，我肯定直接合上电脑买台二手笔记本了。</p>
+
+<hr>
+
+<h2 id="一-诶-我的-nvme-怎么不能直接插上用">一、“诶，我的 NVMe 怎么不能直接插上用？”</h2>
+
+<p>第一脚就踩进了 RK3588 的硬件现实：<strong>它的 PCIe DMA 不做缓存一致（ACPI <code>_CCA = 0</code>）</strong>。Windows 自带的 <code>stornvme.sys</code> 默认 PCIe DMA 缓存一致，结果连 WinPE 安装环境里都撑不过初始化，一碰盘整机直接挂死。</p>
+
+<p>好在社区早有前人铺路：Doug Cook 在 <code>worproject/Rockchip-Windows-Drivers</code> 里维护了打过补丁的 <code>stornvme.sys</code>（<code>storage_fix8a</code>，测试签名）。把它打进 <code>boot.wim</code> 和系统映像、开启测试签名模式，盘终于能认出来了。</p>
+
+<p>结果第一次打 Windows 累积更新（KB5129195，升到 <code>26100.9457</code>）立刻翻车：</p>
+
+<ul>
+<li>装机时直接原地覆盖了 <code>System32\drivers\stornvme.sys</code>，但系统目录文件与 <code>WinSxS</code>/<code>DriverStore</code> 是硬链接——原地覆盖顺手把组件存储写坏了，更新直接报 <code>0x800f0991</code>；</li>
+<li>就算用 DISM 修好组件存储，更新重启后微软又把原版 <code>stornvme.sys</code> 换了回来，开机再次死锁。</li>
+</ul>
+
+<p>于是我把补丁二进制改名封装成独立驱动包 <code>rk3588nvme.sys</code>：写独立 INF 匹配 <code>PCI\CC_010802</code>，用 <code>FeatureScore = 0x80</code> + <code>AllSigningEqual=1</code> 抢过自带驱动排名，用组策略 <code>DenyDeviceIDs</code> 锁死硬盘控制器，再把中断合并调到 <code>* 8</code>。此后微软怎么更新 <code>stornvme.sys</code> 都动不到我的系统盘。</p>
+
+<hr>
+
+<h2 id="二-为什么-nvme-插上了-还是不能直接装-windows">二、“为什么 NVMe 插上了，还是不能直接装 Windows？”</h2>
+
+<p>装 Windows 需要 UEFI + ACPI，而当时上游 <code>edk2-porting/edk2-rk3588</code> 压根不支持 ROCK 5T。于是顺手改起固件，几天内连踩四道门：</p>
+
+<ol>
+<li><strong>不能照抄 ROCK 5B+ 的板级移植</strong>：逐页对照 1.2 版原理图才发现，5B+ 代码里拉高 Wi-Fi 电源的引脚，在 5T 上分别是 Type-C SBU 直流检测（<code>GPIO0_C4</code>）和第二个 2.5G 网卡复位脚（<code>GPIO4_A2</code>）；SPI Flash 接在 <code>FSPI_M2</code> 而非上游其他板子清一色的 <code>FSPI_M1</code>；ComboPHY2 接的是第二块 RTL8125B 而非 USB3。</li>
+<li><strong>第一次上板直接跌进 MaskROM</strong>：把编好的 EDK2 FIT 镜像写到 SD 卡启动，串口加载到 5MB 的 <code>BL33_AP_UEFI.Fv</code> 时报错 <code>MMC error: The cmd index is 0, ret is -110</code>，板子当场复位进 MaskROM。反汇编一查，板子 SPI 里的 Radxa SPL（<code>rk2410-2017.09</code>，rkbin v1.13+）<strong>单次从 SD 读 5MB 大块会把控制器读死</strong>（Radxa 自己的 U-Boot 只有 ~1.2MB 所以平时不触发）。解法很朴素：写脚本 <code>mkfit-split.sh</code> 把 5MB 固件切成 5 个 1MB loadable 拼装加载，SPL 逐块读完，校验全过。</li>
+<li><strong>进 DXE 就撞 <code>SError Exception</code></strong>：异常地址 <code>X0 = 0x180000000</code>（6GB 处）。对照 Linux <code>/proc/iomem</code> 才明白，我这块 <strong>12GB（4 通道 × 3GB）LPDDR5</strong> 板子在 4GB 以上内存并不是连续的，中间夹着一段大空洞： 上游 <code>Rk3588Mem.c</code> 写死了“4GB 以上连续映射”，UEFI 往空洞里装驱动镜像直接触发总线 SError。我改写了 Silicon 层代码，去解析 DDR 初始化程序留在 <code>0x1FE000</code> 的 <code>RKATAG_DDR_MEM</code> ATAG，按真实 bank 建表。
+<pre><code class="language-text">0x0_0020_0000 - 0x0_EFFF_FFFF   低 3.75 GB
+0x1_0000_0000 - 0x1_7FFF_FFFF   2 GB
+[0x1_8000_0000 - 0x2_EFFF_FFFF  空洞！]
+0x2_F000_0000 - 0x2_FFFF_FFFF   256 MB
+0x4_0000_0000 - 0x5_7FFF_FFFF   6 GB</code></pre></li>
+<li><strong>WinPE 与新装机的连环小坑</strong>：
+<ul>
+<li><strong>USB 2.0 新装机直接哑火（双重暴击）</strong>：一是 RK3588 的 USB 2.0 EHCI（<code>ACPI\RKCP0D20</code>）同样是非缓存一致的，Windows 原生 <code>usbehci</code> 会对非缓存 Common Buffer 执行原子（Interlocked）指令导致不可用，必须提前往 <code>boot.wim</code> 和 <code>install.wim</code> 里离线注入社区的 <code>usbehci_nointerlocked</code>（打开 <code>NoInterlockedOpOnCommonBuffers = 1</code> 开关并配合测试签名），否则不仅 USB 2.0 口用不了，连挂在板载 FE1.1s USB 2.0 Hub 上的蓝牙和 4G 槽也会一起失踪；二是微软在 Windows ARM64 里压根没带 USB 1.1 的 <code>usbohci</code> 驱动，而普通键鼠大多是 USB 1.1 低速/全速设备——于是出现了极度荒诞的一幕：<strong>插在黑色 USB 2.0 口的键鼠在 UEFI 界面里好好的，一进 WinPE 安装界面当场失灵</strong>，新装机只能乖乖拔下来换插到走 xHCI 的蓝色 USB 3.0 口（或者中间串个 USB 2.0 Hub 转接）。</li>
+<li><strong>进 WinPE 看不到安装盘</strong>：SD 卡驱动 <code>dwcmshc</code> 报 Code 51 等待依赖，因为卡检测脚挂在 <code>GPIO0_A4</code>，还得把 <code>rk3xgpio</code>（<code>ACPI\RKCP3002</code>）也塞进 <code>boot.wim</code>；接着发现 24H2 WinPE 连 <code>findstr.exe</code> 和 <code>xcopy.exe</code> 都删了，只能现场重写部署脚本。</li>
+</ul></li>
+</ol>
+
+<p>2026 年 10 月 3 日傍晚，Windows 11 终于第一次在这块 RK3588 上进到了桌面。</p>
+
+<p>顺手把当时立刻撞上的周边问题也全补齐了：</p>
+
+<ul>
+<li>Windows Update 推的 Realtek <code>rtcx21arm64</code> 一有流量就蓝屏，自编了社区 <code>if_re</code> 接管双 2.5G 网口；</li>
+<li>3.5mm 耳机无声，写了个临时寄存器读写驱动 <code>rk3588peek</code> 查出是 UEFI 忘了开 <code>SYS_GRF_SOC_CON6</code> 的 <code>i2s0_mclkout_to_io</code> 门控和 <code>CRU_CLKSEL_CON28</code> 时钟源；</li>
+<li>风扇一开始<strong>低温死活不转、一到高温突然全速怪叫</strong>——我想着在 Windows 里手调一下温控曲线不就完了？打开一看傻眼：<strong>什么叫系统里根本没有温控区？！</strong> 一查发现是两层锅叠在一起：一方面上游固件把风扇 PWM 周期设成了 4 ms（250 Hz），Radxa 6240B 散热器在 4 ms 下 25%/50% 占空比根本起不了转，只有冲到 100% 才会突然起飞（改回厂商设备树的 60 µs 才能 25% 柔和起转，<code>#294</code>）；另一方面固件压根没启用 TSADC 和 ACPI 温控区，而且 Windows 不按 <code>_TZP</code> 轮询 <code>_TMP</code>，没有传感器驱动的话温度永远锁死在开机读数。于是顺手在固件里补了 TSADC 初始化与 ACPI 温控区 <code>TZ00</code>（<code>#295</code>），再写了 KMDF 温度传感器驱动 <code>rk3588tsadc</code>（<code>#63</code>）——中途还因为 <code>release5</code> 时钟配错让驱动如实报出 115.2°C、害 Windows 连续三次开机瞬间紧急关机，最后从 Armbian 扒离线 <code>SYSTEM</code> 注册表蜂巢才破案；</li>
+<li>把 EDK2 刷进 SPI NOR，配 GRUB 做成 NVMe 双系统，<strong>默认进 Armbian，切 Windows 靠 UEFI <code>BootNext</code> 一次性生效</strong>——这步基建救了后面三个月的命：不管写驱动把 Windows 炸成什么样，重启自动滚回 Linux 改盘救援，再也不用拔卡；</li>
+<li>顺便还修了 FUSB302 Type-C 5V 输出控制和 RK806 PMIC 关机不断电的问题。</li>
+</ul>
+
+<p>这一波顺手产出了给 <code>edk2-rk3588</code> 的 4 个 PR（#291、#292、#293、#295）+ 1 个 Issue（#294），以及给 <code>Rockchip-Windows-Drivers</code> 的 PR #63（后来又补了 #64～#67）。</p>
+
+<hr>
+
+<h2 id="三-不用买便携屏-不用买-usb-网卡-我草-wi-fi-在哪呢">三、不用买便携屏、不用买 USB 网卡：“我草，Wi-Fi 在哪呢？”</h2>
+
+<p>系统起来了，回到最初的执念：<strong>拿 iPad 当显示屏</strong>。</p>
+
+<p>9 月 30 日我先在 Armbian 侧调通了一套<strong>一根 USB-C 线直连 iPad</strong> 的方案：用 Linux USB Composite Gadget 把板子同时伪装成三样东西——CDC-ECM 网卡（<code>dnsmasq</code> 刻意下发空 router/DNS 防止劫持 iPad 默认路由）+ UVC 1080p60 MJPEG 硬件编码采集卡（远程桌面全挂时的画面保底）+ UAC2 声卡，日常再走 <code>10.55.0.1</code> 的 RustDesk 直连。期间顺手连修了 Rockchip vendor <code>tcpm</code> 的两层 PD 3.0 Bug：iPad 插上后会发 <code>Get_Source_Cap_Extended</code>，板子回 <code>Not_Supported</code>，iPad 连发三次就 <code>Soft_Reset</code>，十轮后板子超时 <code>Hard_Reset</code> 切 VBUS，导致 USB 每 1～7 秒断一次，靠在设备树把 <code>pd-revision</code> 钉死为 <code>0x0200</code> 并关掉 <code>altmodes</code> 才彻底根治。</p>
+
+<p>有线方案虽然能用，但在课桌上拖一根粗线还是不够优雅。加上学校限制每人只能一台设备连校园 Wi-Fi，如果在 Windows 下能让板子自己开移动热点或无线局域网投屏，体验肯定舒服得多。</p>
+
+<p>结果切回 Windows 打开设备管理器一看：<strong>Wi-Fi 在哪呢？</strong></p>
+
+<p>板载 M.2 E-Key 网卡是 Realtek <strong>RTL8852BE</strong>（<code>PCI\VEN_10EC&amp;DEV_B852</code>），它压根就没有 Windows ARM64 驱动——官网没有，Windows Update 没有，社区也没有。甚至全网连一个开源的、跑真硬件的 Windows WiFiCx 驱动参考实现都找不到。</p>
+
+<p>换个正常人，此刻花 20 块钱买个免驱 USB Wi-Fi 网卡就结束了。 但我翻了翻 Linux 上游 <code>rtw89</code> 的代码，又看了看手头的 AI——<strong>我一寻思，反正寄存器和协议栈全摆在明面上，自己从零搓个完整的 Windows Wi-Fi 驱动好像也不是不行？</strong></p>
+
+<p>2026 年 10 月 4 日做完架构调研，<strong>从 10 月 5 日凌晨 03:19 到 10 月 6 日 19:36，不到 48 小时</strong>，我硬生生从零肝出并发布了 <a href="https://github.com/Meari-Prototype/rtw89-win" target="_blank" rel="noopener"><code>rtw89-win</code></a>（v0.0.11.2；后来为了 Miracast 又在 11–12 月补齐了完整 Wi-Fi Direct P2P，升到 v0.0.12.22，内部 251 次提交，不含上游代码的自研部分约 <strong>6.57 万行 C/C++</strong>）。</p>
+
+<p>两天干完靠的是一个非常克制的分层设计：</p>
+
+<pre><code class="language-text">WiFiCx 1.1 / NetAdapterCx 2.4 前端   (C++ / MSVC WDK)   wificx/
+        │  C 接口
+自写 mac80211 替身 + MLME 状态机      (C / Clang)        mac/
+        │  ieee80211_ops
+Linux 上游 rtw89（一行不改，原样编译）  (C / Clang)        third_party/rtw89/
+        │  Linux 内核 API
+自写兼容层（基于 FreeBSD LinuxKPI 头文件）(C / Clang)      compat/
+        │  rtwk_* 原语
+Windows 内核 / KMDF                  (C / MSVC WDK)     driver/</code></pre>
+
+<p>几个核心工程要点：</p>
+
+<ul>
+<li><strong>Clang 混编 MinGW 目标，直接喂给 MSVC 链接</strong>：上游 <code>rtw89</code> 有约 230 处 GNU 范围 <code>case a ... b</code> 和 66 处 <code>read_poll_timeout</code>，MSVC 编不了；更致命的是里面有约 300 处位域直接叠在固件 H2C/C2H 报文和 efuse 原始字节上，必须保持 GCC 位域排布，而 Clang 的 <code>-mno-ms-bitfields</code> 只在 <code>aarch64-w64-mingw32</code> 目标下有效。实测 ARM64 上 MinGW 与 MSVC 的调用约定、LLP64 类型、x18 保留和 COFF 重定位完全一致，加上 <code>-mgeneral-regs-only -ffreestanding</code>，编出来的 <code>.obj</code> 直接无缝链接进 WDK 驱动。</li>
+<li><strong>干干净净的 BSD-3-Clause</strong>：上游 <code>rtw89</code> 选双许可的 BSD-3-Clause，兼容层不碰 Linux GPL 头文件，而是基于 BSD 许可的 FreeBSD LinuxKPI 头文件裁剪改造。</li>
+<li><strong>意外埋下的伏笔（初遇 INTx 电平风暴）</strong>：做 M6 固件错误恢复（SER）时，板子连续两次在恢复瞬间撞上 <code>DPC_WATCHDOG_VIOLATION (0x133)</code>。排查发现 <code>rtw89</code> 的 ISR 在 <code>rtwpci-&gt;running == false</code> 时直接返回 <code>IRQ_HANDLED</code> 不碰芯片——对边沿触发的 MSI 没问题，但在只能跑 <strong>INTx 电平中断</strong>的 RK3588 上，芯片拉着中断线不放，CPU0 瞬间陷入无限重入死循环。兼容层专门加了停机态抢盾屏蔽 <code>PCIE_HIMR00/10</code> 才化解。（当时我还没想到，两个月后这个幽灵会卷土重来。）</li>
+<li><strong>完整功能 + 蓝牙 + 技适小插曲</strong>：WPA2-PSK、WPA3-SAE + PMF、A-MPDU 聚合、110ms SER 恢复、5GHz VHT80（实测 134 Mbps）、Windows 移动热点（Wi-Fi Direct GO）、Wi-Fi Direct P2P 全通；顺手写了一个 KMDF 蓝牙下层过滤驱动 <code>rtkbtflt</code>（挂在微软自带 <code>bth.inf</code> 下面，开机和 D3→D0 自动灌 <code>rtl8852bu_fw.bin</code>，让蓝牙和 BLE 正常配对）。甚至因为人在日本，为了让手写驱动的这块无线模块合法发射无线电，我还专门调了一圈总务省的<strong>技适（Giteki）</strong>认证查询 API、给它折腾了<strong>个人技适特例</strong>。</li>
+</ul>
+
+<hr>
+
+<h2 id="四-这个-hdmi-2-号口怎么不出信号啊-完整-wddm-3-0-gpu-驱动">四、“这个 HDMI 2 号口怎么不出信号啊？”→ 完整 WDDM 3.0 GPU 驱动</h2>
+
+<p>Wi-Fi 通了，接下来准备把显示和投屏理顺。插上线一看：<strong>HDMI 2 号口怎么不出信号啊？</strong></p>
+
+<p>没有显卡驱动时，Windows 只能套着“微软基本显示适配器”复用 UEFI GOP 留下的那一路 1080p60 帧缓冲——全程 CPU 软渲桌面，动一下就掉帧不跟手，第二个 HDMI 口（SoC HDMI1 / VP1）也压根没人点亮。（更巧的是，我这块板子丝印 HDMI 1 口的 +5V 二极管 D2 后来还开路坏了，靠源端 5V 供电的 Linkr 采集卡只能插在 2 号口上。）</p>
+
+<p>一看没有 GPU 驱动，正常人的第一反应当然是：<em>“唉，那好说，联网从微软服务器下一个驱动补上来就好了嘛。”</em>——<strong>你说根本没有这样的驱动是什么意思？！</strong></p>
+
+<p>最初我只是想写个显示驱动把 2 号口点亮，顺便用虚拟显示器把 <strong>HDMI 诱骗器</strong>彻底省掉——其实几块钱的诱骗器我早就买了，但插在盒子上直挺挺凸出来一大块，塞进书包里每次都显著让人害怕把接口撞歪（早期确实先做了一套 <code>rk3588disp.sys</code> KMDOD + <code>IddCx</code> 经 <code>D3DKMTEscape</code> 转发帧缓冲的过渡方案）。但既然 VOP2 和 HDMI PHY 手册都翻开了，Mali-G610 就在旁边躺着，总不能天天忍着 CPU 软渲掉帧的桌面去上课吧？</p>
+
+<p><strong>我一寻思，干脆写一个完整的 GPU 驱动算了。</strong></p>
+
+<p>其实一开始我非常克制：10 月 8 日起步时，计划只做到 <strong>D3D11 功能等级 11_0</strong> 就收手，什么硬件视频编解码、D3D12、D3D9、光追、曲面细分全都不要——毕竟本意只是想在这块板子上流畅跑学校发的教育版 Office 套装放 PPT 啊！前半部分主要靠移植 Mesa 现有组件，一路顺风顺水，<strong>两周多点舒舒服服就写完了</strong>，跑日常软件既不崩溃也不撕裂。</p>
+
+<p>我一琢磨：自己一个人拿来放 PPT 有点奢侈，不如开源造福社区吧？发之前想找个靠谱模型把把关，看看我这玩意儿算不算“时尚小垃圾”。当时还没有 Gemini 4，Claude 额度吃紧还和网页端共享，左看右看觉得老将 GPT 最稳重，于是把整理好的项目 README 贴进了网页版 GPT。</p>
+
+<p><strong>结果一头撞上了 AI 界最防御的山。</strong></p>
+
+<p>这位超级防御大师什么都往最保守里说，劈头盖脸甩出一整屏滴水不漏的免责体原话：<strong>“真正的风险……”“具有研究级价值……”（潜台词就是毫无实用性）“需要正确理解……”“测试平台过于集中……”“内核代码必须接受独立验证，尤其需要人工审查……”“实际使用成熟度尚未达到要求……”“特别提醒两个实际问题……”</strong>，最后冷冰冰打了个 <strong><code>1.5 / 10</code></strong>。正常人看完肯定觉得天塌了——我当场陷入自我怀疑：难道我真只是个脚本小子？！仔细一翻它的扣分项：合着全在挑刺缺 D3D12、缺 D3D9、缺硬件视频编解码、缺各种高级特性。</p>
+
+<p>紧接着，AI 又递上了<strong>第二记暴击</strong>：被刺痛之后，我先让 AI 粗估了一下把剩下那些高级特性全补齐要多少工时和代码量。按平常经验，AI 估算工期往往往大了估（按传统人工算），可翻开自动生成的路线图和 <code>NOW.html</code> 看板一看，上面对“一行代码还没写”的剩余模块居然估得轻描淡写：</p>
+
+<ul>
+<li>内置虚拟显示器（<code>idd/</code>）：<strong>估约 300～500 行</strong>（最终实写 <strong>1.31 万行</strong>）；</li>
+<li>D3D9 用户态驱动：<strong>估自写约 5,450 行</strong>（最终光前端就 <strong>2.68 万行</strong>）；</li>
+<li>视频编解码：<strong>估自写约 3.04 万行 + 测试 1.27 万行</strong>（最终 KMD + Mesa + 测试滚到 <strong>30 万行以上</strong>）；</li>
+<li>D3D12 驱动：<strong>估代码约 5.3 万行 + 测试 2.2 万行</strong>（最终实写 <strong>~21 万行实现 + ~50 万行测试</strong>）；</li>
+<li><strong>把 D3D12、D3D9、视频编解码、D3D11 11_1、虚拟化、硬件调度、HDR/MPO 全部塞进来，总计才估了约 19.1 万行</strong>（当时已完成约 16.4 万行，看着好像也就再翻一倍就能全家桶毕业）。</li>
+</ul>
+
+<p>你想啊，这些高级特性本身全都是公开的明文规范，开发时既不需要一遍遍重启板子、也不需要我盯着屏幕确认有没有真实出画面，再加上看板估出来的代码行数这么少，交给 DeepSeek 又跑得挺顺——<strong>我一寻思，这也就 10 天左右的活，再找一个下午做做收尾整理，应该就能发了……吧？</strong> 于是拍板“待定八项全做”（git 里至今留着那笔罪证提交）。</p>
+
+<p>……谁能告诉我，为什么别家项目里动不动往大估的 AI，偏偏一到我这儿就变成了 <strong>10 倍级的史诗级低估</strong>？！</p>
+
+<p>结果从 <strong>2026 年 10 月 8 日</strong>起，这一扎就是连续 <strong>80 天</strong>，主仓库 <a href="https://github.com/Meari-Prototype/rk3588gpu-win" target="_blank" rel="noopener"><code>rk3588gpu-win</code></a> 堆出了 <strong>17,958 次提交</strong>，基于 Mesa 26.0.8 的派生树 <a href="https://github.com/Meari-Prototype/rk3588gpu-mesa" target="_blank" rel="noopener"><code>rk3588gpu-mesa</code></a> 堆出了 <strong>4,939 次提交</strong>。最终公开仓库里的自研驱动代码（内核微端口 <code>driver/</code>、虚拟显示器 <code>idd/</code>、硬件 MFT 编解码、HDMI 输入采集与音频 <code>hdmirx/</code>、Type-C DP Alt Mode 连接器驱动 <code>usbc/</code>、转发层与 ACPI 表）超过 <strong>30.6 万行 C/C++/ASL</strong>，测试探针与工具链超 <strong>32.8 万行</strong>，模块文档 <strong>2,460 篇 / 31.3 万行</strong>（叠加 Mesa 增量，全仓审查规模直接冲上 <strong>211.8 万行</strong>）。</p>
+
+<p>这个从“想点亮 HDMI 2 号口”长出来的 WDDM 3.0 驱动，顺手把 RK3588 的多媒体和显示硬件几乎全包圆了，也把书包里这块板子真正变成了一个“全能怪盒子”：</p>
+
+<ul>
+<li><strong>显示输出、虚拟屏与视频采集</strong>：DWM 全 GPU 合成；双 HDMI 2.0 4K@60 热插拔 + USB-C DP Alt Mode 三屏输出；HDR10、10-bit 抖动、3×4 色彩矩阵、DDC/CI、硬件光标、多平面叠加（MPO）、全屏 Direct Flip、立体 3D；内置可配 1～4 台的 <code>IddCx</code> 虚拟显示器（彻底告别 HDMI 诱骗器）；HDMI-RX 输入口做成原生 Windows 摄像头与录音设备；还顺手给 <code>Rockchip-Windows-Drivers</code> 提了 4 个 PR（HDMI/DP 音频插孔、PL330 DMA 请求号、I2C DPC 修复）。</li>
+<li><strong>图形与计算全家桶</strong>：D3D9、D3D10/10.1、D3D11 (11_1)、D3D12（Mali-G610 本身没有网格着色器和光追硬件，用计算着色器硬模拟出了 Mesh Shader 和 <strong>Ray Tracing Tier 1.2</strong>）、Vulkan 1.4、OpenGL 4.6（via Zink）、OpenCL 3.0、DirectML / ONNX Runtime、浏览器 WebGL / WebGPU，以及 llama.cpp / Ollama 的 Vulkan 大模型推理。</li>
+<li><strong>硬件视频编解码</strong>：H.264（含 High 10）、HEVC Main10、VP9、AV1、MPEG-1/2/4、VP8、JPEG 硬解；双核 H.264/HEVC 硬编（覆盖 D3D11、D3D12、Vulkan、DXVA2 与 Media Foundation MFT）。</li>
+<li><strong>真机跑通的游戏</strong>：《VA-11 Hall-A》（D3D9）、《空洞骑士：丝之歌》（D3D11）、《文明 VI》（D3D12）、《Minecraft 基岩版》（D3D12）、《幸福工厂》（Vulkan）、《杀戮尖塔》（OpenGL）。</li>
+<li><strong>调度与温控</strong>：硬件加速 GPU 调度（HAGS）、任务抢占、引擎级 TDR 复位（不拖垮桌面）、500ms+ 长计算派发自动切片防 2 秒超时、对接 <code>rk3588tsadc</code> 的 GPU 调频与温控。</li>
+</ul>
+
+<figure class="figure-wide">
+  <div class="figure-grid">
+    <img src="../images/d3d12-minecraft-bedrock.jpg" alt="RK3588 Windows 11 ARM64 实机运行 Minecraft 基岩版（D3D12）" loading="lazy">
+    <img src="../images/d3d12-civilization-vi.jpg" alt="RK3588 Windows 11 ARM64 实机运行文明 VI（D3D12）" loading="lazy">
+  </div>
+  <figcaption>在 Radxa ROCK 5T 的原生 Windows 11 ARM64 上，通过自研 WDDM 3.0 驱动栈实机运行 Direct3D 12 游戏（《Minecraft 基岩版》与《文明 VI》）。</figcaption>
+</figure>
+
+<blockquote>
+<p><strong>一个极具黑色幽默的插曲</strong>：为了给开发板打通原生无线投屏，我把 <code>rtw89-win</code> 的 Wi-Fi Direct P2P 和 GPU 驱动的 Miracast 合成后输出（<code>PostComp</code>）全都做通了。连上接收端那一刻画面清清楚楚——结果接收端一动鼠标，开发板光标就满屏乱飞。一查才发现，Windows 自带的 Miracast 接收端把 <code>0~65535</code> 归一化坐标直接塞进了 8 位相对鼠标报告里……折腾完两个完整驱动，无线投屏的最后一公里居然卡在了微软自己手里。</p>
+</blockquote>
+
+<hr>
+
+<h2 id="五-休眠两回合-先小修撞上-nvme-中断风暴-先把虚拟化做完-再回头-8-小时通宵大修">五、休眠两回合：先小修撞上 NVMe 中断风暴 → 先把虚拟化做完 → 再回头 8 小时通宵大修</h2>
+
+<p>WDDM 驱动搭完主体后，电源管理清单里赫然躺着一项：<strong>S4 休眠与温重启（<code>KMD-HIB</code>）</strong>——断电前挂起 GPU 的 CSF 任务组、保住页表和显存池，上电后快速 <code>RESUME</code> 继续跑。</p>
+
+<p>这场和休眠的拉锯战一共打了<strong>两个回合</strong>，中间硬生生插进去一整套虚拟化。</p>
+
+<h3 id="5-1-第一回合-小修-10-月底-11-月-7-日-绕过-0x00040049-正面撞上-nvme-中断风暴">5.1 第一回合（小修，10 月底～11 月 7 日）：绕过 <code>0x00040049</code>，正面撞上 NVMe 中断风暴</h3>
+
+<p>10 月 25 日第一次在板上试开休眠测 GPU 的 D3/D0 路径，连续两次都恢复不了（当时甚至还顺带发现关机后 PMIC 根本不断电）。10 月 27 日我先把 GPU 驱动自己的温断电/温重启写完并靠模拟电源循环跑通了 20 轮，顺手修了固件 RK806 <code>PWRCTRL1</code> 的极性让关机真正断电。</p>
+
+<p>11 月 1 日刷上关机断电固件，正式展开<strong>第一轮休眠小修</strong>，结果在 NVMe 系统上连环踩爆两颗雷：</p>
+
+<ol>
+<li><strong>第一颗雷：<code>volmgr 161</code> + <code>BugCheckProgress = 0x00040049</code></strong>。敲下 <code>shutdown /h</code> 断电，再开机却直接跳过恢复滚回 Armbian。11 月 5 日离线反汇编 <code>ntkrnlmp.exe</code>、<code>crashdmp.sys</code>、<code>dumpstorport.sys</code> 和 <code>rk3588nvme.sys</code> 后破案：检查 <code>hiberfil.sys</code> 文件头，按 <code>HIBR</code> 签名重算校验和分毫不差，但盘上签名已经被改成了 <code>WAKE</code>——说明映像其实写完了，<code>winresume.efi</code> 确实尝试恢复过；失败的 <code>0x49</code> 是 <code>crashdmp</code> 的“操作码 2”（转储栈初始化 <code>HwFindAdapter</code>）。而补丁小端口 <code>rk3588nvme.sys</code> 在 <code>.data</code> 段里放了一个全局静态缓冲区和占用标志位，<strong>只在 <code>ScsiStopAdapter</code> 清零，转储模式下永远不清</strong>。休眠准备阶段预初始化过一次，恢复时 <code>hiber_</code> 栈二次初始化撞上标志位为 1 直接失败，原地 <code>0xA0</code> 蓝屏；接着写蓝屏转储调 <code>dump_</code> 栈，同一位置再炸一次 <code>0x00040049</code>。</li>
+<li><strong>第二颗雷：96 万次/秒的 NVMe 中断风暴</strong>。11 月 7 日设注册表 <code>CrashControl\ResumeCapable = 0</code> 绕过二次初始化（改由 <code>winresume</code> 一次性读完整个映像），果然冲过了 <code>0x00040049</code>！内核成功醒了过来——接着屏幕变暗整整 2 分钟，准时弹出一张 <strong><code>DPC_WATCHDOG_VIOLATION (0x133)</code></strong>。WinDbg 扒开转储，看到 <code>!intstats /w</code> 的数字，我皱了一下眉：</li>
+</ol>
+
+<pre><code class="language-text">IRQ(GSIV) 0x11f  storport!RaidpAdapterInterruptRoutine
+CPU 0:  ISR = 115,955,295 次（约 96 万次/秒！）,  DPC = 1 次</code></pre>
+
+<p>电源工作线程死锁在 <code>\Driver\rk3588nvme</code> 的 D0 唤醒请求上整整两分钟，CPU0 被每秒近百万次的传统 INTx 电平中断彻底打满。我当天连夜写了个 UEFI 小程序 <code>nvmequiesce</code>，在退出固件前按 NVMe 规范手动刷缓存、清 <code>CC.EN</code> 直到 <code>CSTS.RDY = 0</code>，结果再测真休眠唤醒照样飙出 <strong>8,735 万次 ISR</strong>，一模一样死在 <code>0x133</code>。GPU 驱动排在后面一级，连 D0 唤醒的边都没摸到。</p>
+
+<p>到这里很清楚了：单靠注册表和固件前静默这类“小修”，已经修不动了。</p>
+
+<h3 id="5-2-中场转进-10-月底-12-月-10-日-动底层修休眠可能废掉虚拟化-那就先把虚拟化做完">5.2 中场转进（10 月底～12 月 10 日）：“动底层修休眠可能废掉虚拟化？那就先把虚拟化做完！”</h3>
+
+<p>眼看第一轮休眠小修陷入死胡同，再往下挖（比如动固件、换开源 TF-A 甚至降级到 EL1）随时可能把 EL2 虚拟化搞坏。我想着：<strong>既然以后为了修休眠可能让虚拟化翻车，干脆趁着现在 EL2 和主干稳稳当当，先把 GPU 虚拟化彻底写完测通！</strong></p>
+
+<p>于是休眠先挂起，11 月到 12 月上旬我顺势把 <code>rk3588gpu-win</code> 的 <strong>GPU-PV（GPU 半虚拟化）</strong> 全套打穿，并在 12 月 10 日正式将 <code>GpuPv</code> 开关翻成了缺省开启：</p>
+
+<ul>
+<li>宿主在 EL2 跑起微软 ARM64 Hypervisor（<code>hvaa64</code>），内核驱动补齐 <code>ParavirtualizationSupported</code>、虚拟机进程降权、Escape 白名单与强制销毁清理；</li>
+<li><strong>Hyper-V 里的 ARM64 Windows 来宾</strong>经 VMBus 共享 Mali-G610，跑通 D3D11、Vulkan、OpenGL、OpenCL；</li>
+<li><strong>WSL 2 里的 Linux 来宾</strong>也彻底打通：另编了一套 Linux 版 PanVK 用户态库对接 <code>/dev/dxg</code>，在 WSL 2 里直接跑起了硬件加速的 Vulkan 和经 Zink 的 OpenGL ES。</li>
+</ul>
+
+<h3 id="5-3-第二回合-大修-12-月-12-日-21-日-换盘-8-小时通宵重启马拉松-顺手拆出-3-个微软原生-bug">5.3 第二回合（大修，12 月 12 日～21 日）：换盘 + 8 小时通宵重启马拉松，顺手拆出 3 个微软原生 Bug</h3>
+
+<p>12 月中旬，GPU 驱动的图形、视频和虚拟化模块全部收官，开源前我决定<strong>杀个回马枪大修一次休眠</strong>。为了绕开 NVMe 的中断风暴，12 月 12 日先试过往 USB 盘里装 Windows 11（结果断电后 <code>hiberfil.sys</code> 前 1,044 MiB 全零，USB 转储栈根本没把映像前端落盘）；12 月 19 日晚又换了一张 <strong>64GB SD 卡</strong>装上独立 Windows 11，接上树莓派调试探针（COM5 @ 1.5 Mbps 实时 <code>kd.exe</code>），开启了一场超过 <strong>8 小时</strong>的通宵硬断电 + 按电源键马拉松。</p>
+
+<p>这一宿像连打了五关 Boss，而且后三关居然全是<strong>微软 Windows 11 24H2 自己的原生 Bug</strong>：</p>
+
+<div class="table-wrap"><table>
+<thead><tr><th>关卡</th><th>症状与蓝屏码</th><th>真相与解法</th></tr></thead>
+<tbody>
+<tr><td><strong>第 1 关</strong></td><td>SD 卡开机直接 <code>0x7B</code></td><td>闭源 BL31 v1.56 缺 <code>RK_SIP_SDMMC</code>，<code>dwcmshc</code> 设不了时钟 → 换刷开源 TF-A v2.15 过关</td></tr>
+<tr><td><strong>第 2 关</strong></td><td><code>winresume.efi</code> 报 <code>0xC0000411</code>（内存布局漂移）</td><td><code>edk2-rk3588</code> 的 <code>MemoryTypeInformation</code> 预留桶太小，4K GOP 帧缓冲等溢散成 13 块碎片、跨重启下移 64 KiB → 改 5 行 PCD 扩桶，碎片收拢成 1 块，0 漂移过关</td></tr>
+<tr><td><strong>第 3 关</strong></td><td>8 核唤醒卡死 <code>Checkpoint 0x9F</code> / <code>0x5C (0x2001)</code></td><td>实时 <code>kd.exe</code> 实锤：<strong>微软 26100 裸机 EL2 原生缺陷</strong>！冷启时 <code>winload.efi</code> 把 EL2→EL1 降级跳板（Microvisor，物理地址 <code>0x0097486C</code>）写进 <code>HalpLowStub</code>，休眠阶段没标进早期恢复页；真断电再醒，物理页 <code>0x97486C</code> 全是 <code>00 00 00 00</code>（<code>UDF #0</code>），CPU 1 经 PSCI <code>CPU_ON</code> 醒在 EL2、一跳过去当场暴毙，CPU 0 等满 10 秒蓝屏</td></tr>
+<tr><td><strong>第 4 关</strong></td><td>切单核越过副核后，撞 <code>Checkpoint 27</code> 的 <code>0x50</code></td><td>反汇编 <code>dumpsdport.sys</code> 实锤：<strong>微软 24H2 <code>dumpsdport.sys</code> 原生缺陷</strong>！它只给 <code>DumpContext</code> 和 <code>ScatterGatherBuffer</code> 调了 <code>PoSetHiberRange</code>，漏标了 <code>SlotExtension</code>、<code>MiniportInitData</code>、<code>ScratchMdl</code>、<code>ScratchBuffer</code>、<code>DmaVirtualAddress</code> 共 5 块 <code>NonPagedPool</code> 辅助页，唤醒读盘直接访问未恢复随机 RAM 炸出 <code>0x50</code>！在 <code>dwcmshc</code> 里补标这 5 块 <code>PO_MEM_BOOT_PHASE (0x10000)</code> + 判空兜底，<strong>首次在 SD 卡写出 Minidump 并完整读完 5.12GB 休眠映像</strong></td></tr>
+<tr><td><strong>第 5 关</strong></td><td>内存全恢复后在 <code>Checkpoint 33</code> 撞 <code>0x9F (0x3)</code></td><td>反汇编 <code>ntoskrnl.exe</code> 实锤：<strong>微软 24H2 内核与 <code>sdport.sys</code> 原生冲突</strong>！24H2 内核默认 <code>PoFxSystemIrpWaitForReportDevicePowered = 1</code>，唤醒时无限等 <code>sdport.sys</code> 调 <code>PoFxReportDevicePoweredOn</code>；但 SD 卡上放着 <code>hiberfil.sys</code>，<code>sdport.sys</code> 刻意不进 D3 也不报上电（设微软官方 <code>DisableRuntimePower=1</code> 更惨，因漏判 <code>PoHandle==NULL</code> 开机即 <code>0xD1</code>）。注册表将内核开关置 <code>0</code>，<strong>12 月 20 日早 09:01，单核 SD 卡真 S4 100% 复活，标记进程 <code>PID 7324</code> 跨断电存活！</strong></td></tr>
+</tbody>
+</table></div>
+
+<p>随后又从 <code>ntoskrnl.exe</code> 翻出系统级开关 <code>MultiPhaseResumeDisabled = 1</code>，把 Microvisor 那 5 个页提前到 Boot 阶段恢复——<strong>不改固件、保留 EL2，8 核裸机真 S4 在 12 月 20 日首次通过！</strong> 原进程 <code>timeout.exe (PID 9408)</code> 跨真断电完好存活，CPU0..CPU7 逐核绑定验证全过。</p>
+
+<p>可一旦同时打开 Hyper-V（<code>HV1</code>/<code>HV2</code> 实验），想达成终极目标“<strong>8 核 + Hyper-V + 真 S4 三者并存</strong>”，现实再次泼来冷水：接上 <code>bootdebug</code> 亲眼看到 <code>winresume</code> 填好全部过渡页参数（<code>HV=1</code>、入口 <code>0x02A00000</code>、<code>HVC #4</code> 机器码吻合）并触发末次 <code>BlBdStop</code>，放行交接后屏幕依然永久卡死在 Radxa Logo，断电重启只剩一条 <code>Checkpoint = 144 (0x90)</code>。</p>
+
+<p>熬了一整个通宵，重启了不知道多少轮：NVMe 上休眠过不了中断风暴，SD 卡上 Hyper-V 和 S4 依然无法并存。</p>
+
+<p>算了，先开源吧。</p>
+
+<hr>
+
+<h2 id="六-算了先开源吧-面对-211-万行代码的复杂度治理与修-bug">六、“算了先开源吧” → 面对 211 万行代码的复杂度治理与修 Bug</h2>
+
+<p>2026 年 12 月 21 日凌晨 01:52，我把 <a href="https://github.com/Meari-Prototype/rk3588gpu-win" target="_blank" rel="noopener"><code>rk3588gpu-win</code></a>（<code>30.26.1221.132</code>）正式推上了 GitHub；12 月 22 日紧接着补齐了 Windows 11 26H2（Build 26300）支持（修了 26300 上首次查询 I2C 接口 v2 触发 Code 31，以及新版 D3D12 运行时见到解码列表带 MPEG-1 就返回 <code>E_NOINTERFACE</code> 的坑）。</p>
+
+<p>聊到这里，有必要诚实说说 <strong>AI 在这个项目里的真实角色</strong>——不吹牛，也不藏掖。</p>
+
+<p>客观讲，没有多模型 Coding Agent 协作，一个人在三个月里同时啃完 EDK2 移植、WiFiCx 驱动和完整的 WDDM 3.0 GPU 驱动，在物理时间上根本不可能（光是从零写的系统级 D3D12 UMD 前端，就占了约 21 万行实现和 ~50 万行测试）。公开仓库致谢里写得很直白：<code>DeepSeek-V4.1-Flash</code> 写出了超过 70% 的代码，搭配 GLM、Claude、GPT、Gemini、Kimi、Qwen 等多个模型接力——75 天以上几乎 24/7 同时跑着十几个实例，按 API 账面价值折算烧掉了超过 <strong>$20,000 / 1,000 亿+ tokens</strong>；靠大量免费额度和包月套餐，实际自掏腰包大概<strong>不到 $1,000</strong>（倒是每 5 小时一次的额度刷新窗口把我的作息彻底干碎了）。我围绕这<strong>唯一一块开发板</strong>搭了一套本地编排工具 <code>gw</code>：多槽位 git worktree 并行出 diff、主机侧 &lt; 30 秒快验、统一上板队列自动打包 → SSH 推送 → Linkr KVM 截屏判据 → 蓝屏自动切 Armbian 拉日志救援。</p>
+
+<p>我承认这少了那种前 AI 时代“纯手工极客”的光环，但至少先证明了什么是可能的——先让能用的驱动跑起来，再长期治理可读性和可维护性，总比没有强。而 AI 高速产出带来的反噬也极其真实：<strong>结构复杂度爆炸，以及“单测全绿、真游戏照炸”</strong>。</p>
+
+<p>开源前后的一周（12 月中下旬至 12 月 28 日），我停下疯狂加功能，集中精力<strong>治理复杂度、还技术债</strong>：</p>
+
+<ul>
+<li><strong>100% 全仓深度审查</strong>：把 <code>gpu-win</code>（1,323 文件 / 84 万行）与 <code>mesa</code> 增量（2,120 文件 / +127.8 万行）拆成 53 个模块逐一审查（总计 <strong>3,443 个文件、211.8 万行代码</strong>），一口气扫出 <strong>815 项问题，其中 90 项是 P0 级缺陷</strong>（整数回绕越界、自旋锁内写分页内存、跨线程无锁重建导致的 UAF、甚至部署脚本的命令注入）。</li>
+<li><strong>硬门禁与架构拆骨</strong>：给 <code>gw test</code> 加上静态闸门——<strong>圈复杂度超过 50 的函数只降不升</strong>、驱动死函数名单、<code>ruff</code> 规则；执行大规模源码重组，把巨型契约伞头 <code>rk3588gpu_wddm.h</code> 拆成 <code>_core</code>/<code>_disp</code>/<code>_video</code> 子头，把侵入上游 PanVK / Gallium / WSI 文件里的 WDDM 代码剥离独立，拆断多处循环依赖。</li>
+<li><strong>拿真游戏把“纸面通过”打回原形</strong>（发在 <code>30.26.1227.609</code>）：
+<ul>
+<li><strong>《杀戮尖塔》（OpenGL via Zink）</strong>：每张可渲染纹理显存膨胀 <strong>29 倍</strong>，进游戏 15 秒吃满 5.4 GB 直接 <code>out of descriptor memory</code> 崩溃，且窗口半透明发灰；修完后峰值降到 ~1.5 GB、稳定 ~950 MB；
+<figure class="figure-compact">
+  <img src="../images/opengl-slay-the-spire.jpg" alt="修复 29 倍显存膨胀后的《杀戮尖塔》实机画面" loading="lazy">
+  <figcaption>修掉 29 倍可渲染纹理显存膨胀与窗口半透明发灰后的《杀戮尖塔》（OpenGL via Zink）实机画面。</figcaption>
+</figure>
+</li>
+<li><strong>《文明 VI》（D3D12）</strong>：加载建 126 MiB 堆时报 <code>E_OUTOFMEMORY</code>，原因是应用堆和驱动内部对象挤在同一个 ~4 GiB GPU 地址窗口里碎片化了；拆出独立 VA 窗口并补上内部缓冲的 GPU 围栏回收后正常进对局；</li>
+<li><strong>《幸福工厂》（Vulkan）</strong>：加载卡住 5 秒后设备丢失，根因是 <code>vkCmdResetEvent</code> 没等其他子队列上的 wait 完成就把事件清掉了；</li>
+<li><strong>HAGS 下的死循环 TDR</strong>：硬件加速调度开着时，着色器死循环后驱动把带故障的抢占当成成功，应用收不到 <code>DXGI_ERROR_DEVICE_HUNG</code>；</li>
+<li><strong>SD 卡写负载下的慢唤醒</strong>：GPU 省电唤醒时同步等内核日志写盘，一卡超过 2 秒直接触发整卡复位。</li>
+</ul></li>
+</ul>
+
+<hr>
+
+<h2 id="七-一周后去-discord-晒项目-一次-只道对一半-的严谨道歉-把之前的拼图全接上了">七、一周后去 Discord 晒项目：一次“只道对一半”的严谨道歉，把之前的拼图全接上了</h2>
+
+<p>开源一周后，我差不多把休眠和 NVMe 那摊事忘了。其实我原本只打算在 X 上自己碎碎念，结果 X 突然以“违反禁止<strong>不真实行为</strong>规定”把我号封了（至今没解封）——思来想去，唯一显得我“不真实”的大概是我经常手机和 RustDesk 远控回家同时刷推，在风控眼里活像异地双端操作。简直像规则怪谈：X 的条款里可没写“连回自己电脑时禁止刷推”，连风控那么严的 Claude 都不管我拿 RustDesk 回连，X 倒直接把号封了；更憋屈的是，我平时发的吐槽贴基本就百来个浏览、一两个点赞，隔三四条才有一个眼熟推友来评论，哪个矩阵号活成我这个数据啊？</p>
+
+<p>被逼着转战其他社区后，我跑去 Windows on R 的 Discord <code>#development</code> 频道发帖分享了 <code>rk3588gpu-win</code>，原本只是想跟大家交流交流开发经验（令人惊喜的是，很快就有群友 <strong>mr4g</strong> 在 <strong>Orange Pi 5 Plus</strong> 上直接跑通了显示控制、WebGL，甚至点亮了 <strong>180Hz</strong> 显示器——还顺带点评了一句“《Minecraft》跑得跟 Linux 上一样烂，不过毕竟是移动端 GPU 算了 lol”）。</p>
+
+<p>聊得正开心，另一位群友 <strong>star</strong> 冷不丁抛来一句：<em>“see if you can fix the issue with MSI interrupts on RK3588.”</em>（“顺便看看能不能把 RK3588 的 MSI 中断问题也修了。”）</p>
+
+<p>我盯着屏幕一琢磨：NVMe 中断风暴、EL2 与虚拟化的二选一，原理上不就是我之前折腾过的同一块吗？因为自己不会写英文，我就把印象里的情况口述给网页版 Gemini 帮我翻成英文发了出去——结果措辞里显得好像 GICv2m 和 EL2 ITS 垫片两边都已经写出了能跑的半成品。</p>
+
+<p>没过多久，<code>edk2-rk3588</code> 的核心维护者 <strong>Mario</strong> 直接回了一句：</p>
+
+<blockquote>
+<p><strong>“How&#x27;d you get gicv2m working?”</strong></p>
+</blockquote>
+
+<p>我本来觉得所有症状全对得上、自己确实做过这部分，打算回仓库盘点一下还剩哪些没写，好给大家一个交代。结果一盘点发现，咋一看架构完成度疑似有点低（其实最难的前期铺垫早啃完了，不然也不可能在后来不到两小时内写出第一版完整补丁；但当时单看代码树确实离“已经跑通”差一截）——之前那次死磕做的是 SD 卡 8 核 S4 休眠和 TF-A EL 策略补丁，还没写 ITS 截获；而 <code>msi-v2m</code> 分支（拿 GIC-600 的 GICA 别名页 <code>0xFE610000</code> 和 TRM 里真正保留的 <strong>INTID 456–511</strong>——顺手还发现主线 Linux dtsi 写的 <code>424 56</code> 居然撞上了 USB PHY、PMIC、TSADC 等 30 个硬件中断——在 ACPI MADT 里声明 GICv2m MSI Frame，并离线反汇编 Windows 26100 的 <code>HalpGic3DescribeLines</code> 确认只要置 <code>SPI_COUNT_BASE_SELECT</code>，Windows 根本不读 <code>MSI_TYPER</code> 或 <code>MSI_IIDR</code>，直接拿 <code>Base + 0x40</code> 当门铃）也只停留在离线编译阶段，<strong>压根没上板测过 PCIe 能不能写到 GICA</strong>。觉得吹牛逼显然不是好事，于是赶紧谦虚一点，立刻发帖道了歉、把现状逐条澄清。</p>
+
+<p>看到澄清后，Mario 淡定补刀：</p>
+
+<blockquote>
+<p><strong>“Yeah it doesn&#x27;t. Something in the interconnect filters MSI writes exclusively to the ITS region. And as far as I looked there&#x27;s no magic flag to fix that.”</strong></p>
+</blockquote>
+
+<p>Mario 的结论多半是真的，但我完全搞不明白它底层到底是怎么个原理——总不能稀里糊涂听个结论就拉倒吧？于是老规矩：<strong>“真拿你没办法，那就自己上板先撞个墙再说吧。”</strong></p>
+
+<p>于是我在 ROCK 5T 上一口气跑完了 <strong>22 组硬件实测</strong>（Linux <code>/dev/mem</code> 探针、<code>setpci</code> 改写 RTL8852BE 的 MSI 目标地址、用 GIC-600 的 <code>GITS_OPR</code> Track/Trial 硬件追踪寄存器，再切进 UEFI Shell 测寄存器读回，最后跑 NVMe 基准对比），整理成了一份<a href="https://github.com/Meari-Prototype/rk3588-its-shim-doorbell/blob/main/notes/pcie-gica-reachability.md" target="_blank" rel="noopener">完整的可达性与利用报告</a>——结果这一头撞上去，反倒把整套底层机制全摸清了。</p>
+
+<p>这 22 组实验不仅证实 Mario 说得一字不差，还让我哭笑不得地发现：<strong>刚才那个歉其实只道对了一半——实现细节确实还没落完，但我最开始关于“NVMe 中断风暴 + EL2 虚拟化抉择”的底层直觉根本没错，纯属白吓唬了自己一场。</strong></p>
+
+<h3 id="7-1-硬件真相-串在-pcie-屁股后面的-gic-600-its-旁路开关">7.1 硬件真相：串在 PCIe 屁股后面的 GIC-600 ITS 旁路开关</h3>
+
+<pre><code class="language-text">PCIe RC 的 AXI 主口（AWUSER = 原始 16 位 RID）
+   │
+   ▼
+GIC-600 ITS 的 ACE-Lite 从口 ── 旁路开关：axaddr[34:16] == PHP_GRF_ITS_TADDRn ?
+   │                               │
+   │ 否                             │ 是（且页内偏移 == 0x40）
+   ▼                               ▼
+ITS 的 ACE-Lite 主口            ITS 内部查表翻译 ──▶ LPI ──▶ Redistributor
+   │
+   ▼
+片上互连：只通存储类目标（DRAM、SYSTEM_SRAM）；
+         GICD / GICA / GICR / DBI / 外设寄存器全部静默丢弃！</code></pre>
+
+<p>最具决定性的是 <code>PHP_GRF_ITS_TADDR0</code> 因果实验：我把 <code>TADDR0</code> 从默认的 <code>0x0fe65</code> 改成 GICA 页 <code>0x0fe61</code>，再让 Wi-Fi 网卡写 GICA <code>0xFE610040</code>——中断立刻刷刷涨了 +48 次，但不是 SPI，而是被 ITS0 当场截走变成了 <strong>LPI</strong>；把 <code>TADDR0</code> 改到一页普通 DRAM，网卡写那页 DRAM 时内存居然一字节未变，写入全被 ITS0 凌空截胡，与此同时原本的 <code>0xFE650040</code> 立刻失联！</p>
+
+<p>结论彻底盖棺：<strong>硬件直写的 GICv2m/MBI 在 RK3588 上物理不可行</strong>（DWC 控制器内置的 iMSI-RX 实测也未配置，读恒为 0）。按常规硬件路径，Windows 要用 MSI 似乎只剩 <strong>GIC-600 ITS</strong> 一条路。</p>
+
+<h3 id="7-2-为什么-windows-直接开-its-必死-硬件撒谎-hal-倔强">7.2 为什么 Windows 直接开 ITS 必死？硬件撒谎 + HAL 倔强</h3>
+
+<p>接着在 UEFI Shell 测完寄存器读回，再离线反汇编 <code>ntkrnlmp.exe</code>（<code>26100.9457</code>）的 <code>HalpItsInitialize</code> 与 <code>HalpGic3InitializeLocalUnit</code>，发现软硬件两边简直是绝配：</p>
+
+<ol>
+<li><strong>硬件公然撒谎</strong>：GIC 架构允许非一致硬件把 <code>Shareability</code> 做成只读的 <code>Non-shareable</code> 来提示 OS。可 RK3588 在 UEFI Shell 实测中，<code>GITS_CBASER</code>、<code>GITS_BASERn</code>、<code>GICR_PROPBASER</code>、<code>GICR_PENDBASER</code> 写 <code>Inner Shareable + Write-Back</code> <strong>全部原样读回</strong>；<code>GITS_FCTLR.DMA</code> 也未实现（写 1 读回 0）。</li>
+<li><strong>Windows HAL 彻底摆烂</strong>：
+<ul>
+<li>写寄存器全部硬编码常量 <code>0xB8E0000000000400</code>（<code>Inner Shareable + WaWb</code>），唯一的勘误分支留给了高通 QDF2400；</li>
+<li>写后读回<strong>只检查 <code>InnerCache == 7</code></strong>，否则当场 <code>KeBugCheck2(0x5C)</code> 蓝屏——连 <code>Shareability</code> 都不读；</li>
+<li>所有命令队列、Device/Collection 表、LPI 属性表一律按 <code>MmCached</code> 分配，整个 GIC/ITS 代码里<strong>一条 <code>DC</code>/<code>IC</code> 缓存维护指令都没有</strong>；</li>
+<li>发完命令后在高 IRQL 下轮询 <code>GITS_CREADR</code>，<strong>没有超时，也不看 Stalled 位</strong>。</li>
+</ul></li>
+</ol>
+
+<p>直接发布 ITS 的后果很明确：命令全捂在 CPU 缓存里，ITS 从内存读出一堆旧数据停转，HAL 在高 IRQL 无限死等，开机秒卡死。</p>
+
+<h3 id="7-3-顿悟时刻-合着我之前撞的坑全是一回事">7.3 顿悟时刻：合着我之前撞的坑全是一回事！</h3>
+
+<p>顺手在 Armbian 上给同一块金士顿 NV2 跑了一轮 <code>MSI-X</code> vs <code>INTx</code> 对照（只切 <code>pci=nomsi</code>）：</p>
+
+<div class="table-wrap"><table>
+<thead><tr><th>测试项目</th><th>MSI-X（9 向量，每核一队列）</th><th>INTx（单共享线）</th></tr></thead>
+<tbody>
+<tr><td>4K 随机读，1 线程，200GB</td><td>7,402 IOPS，延迟 135 µs</td><td>6,107 IOPS，延迟 <strong>164 µs（+21%）</strong></td></tr>
+<tr><td><strong>4K 随机读，32 线程，1GB</strong></td><td>83,042 IOPS；中断分散 8 核，每核忙 7%～16%</td><td>86,886 IOPS；<strong>中断全压在小核 CPU0，CPU0 忙 65%！</strong></td></tr>
+</tbody>
+</table></div>
+
+<p>看着这组读数，再回头对照项目里两次折磨了我几个月的 NVMe <code>0x133</code> 蓝屏：</p>
+
+<ol>
+<li><strong>装机/重 I/O 时的 <code>0x133</code></strong>：INTx 把全部完成处理全压在 A55 小核 CPU0 上，单核饱和判死；</li>
+<li><strong>NVMe 休眠恢复时的 96 万次/秒 <code>0x133</code></strong>：控制器偶发漏掉一次门铃确认，在<strong>电平触发的 INTx</strong> 下中断线被永远拉高，驱动觉得“我已经确认过了”什么也不干，形成每秒近百万次的无限重入死循环。</li>
+</ol>
+
+<p><strong>而在 MSI-X 下，这两类死法结构性地都不存在</strong>：队列按核分散不再压死 CPU0；更重要的是，NVMe 的 MSI-X 是“有新完成项才发一条消息”，漏掉一次门铃不会把中断线拉死，下一次完成就会自然覆盖。</p>
+
+<p>于是眼下最直接的无侵入解法清清楚楚摆在眼前——先写一个 <strong>ARM64 EL2 垫片（<code>its-shim</code>）</strong>：</p>
+
+<ul>
+<li>在 <code>bootmgfw.efi</code> 运行前接管 EL2，把 Windows 降到 EL1 启动；</li>
+<li>用 ARMv8 Stage-2 页表仅截获 <strong>10 个 4KB 页</strong>（2 个 ITS 控制帧 + 8 个 CPU 的 GICR <code>RD_base</code>，转换帧与 SGI/PPI 零拦截、数据面零开销）；</li>
+<li>写入 <code>CBASER/BASER/PROPBASER/PENDBASER</code> 时改写属性为 <code>Non-shareable + Non-cacheable</code> 转发给硬件，读回时返回影子值哄过 Windows 的 <code>InnerCache == 7</code> 校验；</li>
+<li>截获 <code>GITS_CWRITER</code>：每次 Windows 提交命令，先把新命令、整张 LPI 属性表和 <code>MAPD</code> 新建的 ITT 用 <code>DC CIVAC</code> 清理到内存，再转发给 ITS；</li>
+<li>设 <code>HCR_EL2.TSC = 1</code> 截获副核的 <code>SMC CPU_ON</code>，把 8 个核全部纳入 EL2 垫片管辖；</li>
+<li>既然 EL2 只能有一个主人，就做成两种干净的模式，靠一个 UEFI 变量（<code>ItsShimMode</code>）加一次完整重启切换：<strong>虚拟化模式（Hyper-V / WSL2，INTx）</strong> 与 <strong>MSI 模式（EL2 ITS 垫片，MSI-X + NVMe 真休眠）</strong>。</li>
+</ul>
+
+<p>接着我才反应过来：<strong>这套 EL2 切换、PSCI <code>CPU_ON</code> 拦截、<code>winload</code> Microvisor、<code>ExitBootServices</code> 内存布局的底层调研和代码基建，合着就是之前死磕休眠时已经啃完的大半壁江山！</strong></p>
+
+<h3 id="7-4-跑通-el2-垫片">7.4 跑通 EL2 垫片</h3>
+
+<p>EL2 垫片很快就上板跑通了：Windows 11（26100.9457）的五个 PCIe 段全部经 ITS 用上了 MSI/MSI-X，NVMe 稳稳拿到 <strong>9 个原生 MSI</strong>，中断分散到了各个核心；更重要的是，<strong>MSI 模式下 NVMe 上的 Windows S4 真休眠一次恢复成功</strong>（配合 <code>PoFxSystemIrpWaitForReportDevicePowered = 0</code> 和 <code>ResumeCapable = 0</code>），而同样条件切回 INTx 照旧以 <code>0x133</code> 中断风暴告终，彻底实锤了前面的推论。</p>
+
+<p>顺路还挖出并修掉了三个硬核深坑：</p>
+
+<ol>
+<li>Windows 开 ITS 后蓝屏 <code>0x7B</code>，根因是 MCFG 给单设备段加了设备偏移，IORT 必须按同一个偏移映射；</li>
+<li>TF-A v2.13～v2.15 的 <code>CPU_ON</code> 会先把入口写进目标核、再检查这个核是不是关着（上游 v2.16.0 已修），垫片得自己先查一遍；</li>
+<li>上游 EDK2 的 <code>ArmMmuLib</code> 在 EL1 + Stage-2 环境下热复位重开 MMU 后漏刷指令缓存，会偶发 <code>ESR 0x02000000</code> 同步异常，补上 <code>ic iallu; dsb nsh; isb</code> 后连续 6 次热复位全过。</li>
+</ol>
+
+<p>Windows 这边也配好了 <code>rock5t-mode.ps1</code>，一条命令就能在虚拟化模式和 MSI 模式间切换。到这里，事情本来已经可以收官了——唯一的遗憾，是 EL2 依然只能二选一，<strong>Hyper-V / WSL2 / VBS 和 MSI 还是不能共存</strong>。</p>
+
+<h3 id="7-5-题外话-顺手把-mario-的-hacky-点子也做了">7.5 题外话：顺手把 Mario 的 hacky 点子也做了</h3>
+
+<p>回 Discord 分享结果时，维护者 <strong>Mario</strong> 随口抛来了一个点子：</p>
+
+<figure class="figure-compact">
+  <img src="../images/mario-mcu-doorbell-idea.png" alt="Mario 在 Discord 提出 MCU 门铃转发方案的原消息截图：A crazy idea (so you keep EL2 free) would be to reserve some DRAM pages for each message vector..." loading="lazy">
+  <figcaption>Mario 在 Discord 提出用片上闲置 MCU 轮询 DRAM 门铃转发 <code>SETSPI</code> 的原消息截图。</figcaption>
+</figure>
+
+<p>老实说，我第一眼就觉得这方案挺 <strong>hacky</strong> 的——占用片上的 <code>PMU_M0</code> 必须绑定开源 TF-A，没法兼容瑞芯微官方闭源 BL31，意味着闭源里那套 DDR 调频等 DVFS/电源管理就不完整了，还会多出几十微秒的轮询延迟和持续读 DRAM 的功耗代价。</p>
+
+<p>不过前面 22 组实测早就证明 PCIe 能写 DRAM，之前反汇编 Windows 26100 也确认 MADT 置 <code>Flags bit0 = 1</code> 时 Windows 压根不读 <code>MSI_IIDR</code>、直接往 <code>+0x40</code> 写门铃，而 RK3588 的 PMU 里也确实躺着一颗闲置的 <strong>Cortex-M0（<code>PMU_M0</code>）</strong>。既然条件全凑齐了，纯粹出于兴趣，<strong>我一寻思，拉这颗闲着的 Cortex-M0 来替写门铃应该真能跑起来</strong>——顺手就把它做了出来：在 BL31 里把一段仅约 <strong>572 字节</strong>的裸机 Armv6-M 固件放进受防火墙隔离的安全 SRAM，在 DRAM 预留 55 个伪 GICv2m 槽位页（用上 TRM 里真正保留的 INTID 456–511，避开 HDMI-RX）写进 ACPI MADT，让 <code>PMU_M0</code> 持续轮询门铃字并代写 <code>GICD_SETSPI_NSR</code> 触发边沿 SPI。</p>
+
+<p>上板居然还真一次跑通了：既不占 EL2 也不占 8 个应用核，<strong>Hyper-V + <code>VBS=2</code> + NVMe 9 个原生 MSI + 8 核多阶段 S4 真休眠全共存通关</strong>（大文件顺序读写与千兆网络均无明显掉速，顺手连开源 TF-A 下 Armbian 6.1 的 <code>echo mem</code> 深度挂起唤醒也一并修通了）。</p>
+
+<p>现在两种方案合并开源在 <a href="https://github.com/Meari-Prototype/rk3588-its-shim-doorbell" target="_blank" rel="noopener"><code>Meari-Prototype/rk3588-its-shim-doorbell</code></a>——想要硬件 ITS 零附加延迟、大向量容量或官方闭源 BL31，用 <strong>EL2 ITS 垫片</strong>；非要 <strong>Hyper-V / WSL2 / VBS + PCIe MSI + NVMe 真休眠</strong>同时在场、且能接受它的 hacky 代价，就可以切到 <strong>PMU_M0 门铃方案</strong>。</p>
+
+<p>推完仓库后，我回到 Discord 引用了 <strong>star</strong> 五天前那句 <em>&quot;see if you can fix the issue with MSI interrupts on RK3588&quot;</em>，只回了一句：<strong>“yes i can”</strong>。</p>
+
+<figure class="figure-compact">
+  <div class="figure-stack">
+    <img src="../images/discord-star-request.png" alt="Discord 上 star 提问能否修复 RK3588 MSI 中断的截图" loading="lazy">
+    <img src="../images/discord-yes-i-can.png" alt="五天后引用回复 yes i can 的截图" loading="lazy">
+  </div>
+  <figcaption>相隔五天的 Discord 回旋镖：从 <em>“see if you can fix the issue with MSI interrupts on RK3588”</em> 到 <em>“yes i can”</em>。</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="尾声-那台-手搓苏菲">尾声：那台“手搓苏菲”</h2>
+
+<p>回头看，当初被 GPT 打了 <code>1.5/10</code>、差点让我以为只是自娱自乐“时尚小垃圾”的这套 GPU 驱动，居然还上了老牌嵌入式硬件媒体 CNX Software 的报道（<a href="https://www.cnx-software.com/2026/12/29/rockchip-rk3588-gets-more-open-source-windows-11-gpu-vpu-drivers/" target="_blank" rel="noopener">Rockchip RK3588 gets more open-source Windows 11 GPU &amp; VPU drivers</a>），甚至让我很惊讶地看到写过开发板 Vulkan 与光追书的日本图形学作者 <a href="https://x.com/fadis_/status/2138266193161068871" target="_blank" rel="noopener"><code>@fadis_</code></a> 转发了这篇报道、还给了个“<strong>猛者</strong>”的评价。至于剩下的拼图，3 核 NPU 驱动与推理基础设施也已经写得差不多了（只差最后一轮对抗性审查就能发布），原本就在计划内的 CPU DVFS 自动调频驱动也在推进中（顺带一提，最近还刷到上游邮件列表放出了 RK3588 的开源 HDMI 2.1 FRL 补丁——下一头 4K@120 的牦牛也在门口排队了）。最终我打算把这些全打包进一份完整的安装 ISO，让以后随便有谁拿一块空盘或 SD 卡插上去，都能直接享受到一套完整的 Windows 11 ARM64 系统，不用再重走一遍我这几个月的弯路。</p>
+
+<p>再回头看看开篇那段让人哭笑不得的总结： 书包里揣着一块能当软路由、全闪 NAS / 硬盘盒、HDMI 采集卡、三屏输出、本地 LLM 推理机、游戏机、移动 Wi-Fi 和虚拟机沙盒的 RK3588 怪盒子，连着一根 PD 转接线和充电宝（UPS），坐进教室优雅地打开 <strong>iPad + 妙控键盘</strong>，连上本地原生 <strong>Windows 11 ARM64</strong>——从头到尾，全都是我为了“带它去上课”一步步逼出来的副产品。</p>
+
+<p>至于我到底有没有带着这台手搓“苏菲”去上课？</p>
+
+<p><strong>其实我只带去上过一次课——结果学校 Wi-Fi 自己莫名其妙变好了，于是我又安心用回 iPad 远控家里主机了。更黑色幽默的是，就在我把 GPU 驱动开源的前一周左右，我打工的地方还给我特批了一台专用的 Windows 笔记本……可以带回家的那种。</strong></p>
+
+<hr>
+
+<h2 id="相关仓库与上游-pr-索引">相关仓库与上游 PR 索引</h2>
+
+<ul>
+<li><strong>PCIe MSI 固件方案（EL2 ITS 垫片 + PMU_M0 门铃转发）</strong>：<a href="https://github.com/Meari-Prototype/rk3588-its-shim-doorbell" target="_blank" rel="noopener"><code>Meari-Prototype/rk3588-its-shim-doorbell</code></a>（EDK2 补丁 BSD-2-Clause-Patent / TF-A 补丁 BSD-3-Clause / 文档与脚本 MIT，支持 Windows 11 MSI/MSI-X、Hyper-V/VBS 与 NVMe S4 真休眠共存）</li>
+<li><strong>Wi-Fi / 蓝牙驱动</strong>：<a href="https://github.com/Meari-Prototype/rtw89-win" target="_blank" rel="noopener"><code>Meari-Prototype/rtw89-win</code></a>（BSD-3-Clause，RTL8852BE WiFiCx + <code>rtkbtflt</code> 蓝牙过滤驱动）</li>
+<li><strong>GPU 驱动（KMD + 显示 + 视频 + 虚拟化）</strong>：<a href="https://github.com/Meari-Prototype/rk3588gpu-win" target="_blank" rel="noopener"><code>Meari-Prototype/rk3588gpu-win</code></a>（MIT，WDDM 3.0）</li>
+<li><strong>用户态图形栈派生树</strong>：<a href="https://github.com/Meari-Prototype/rk3588gpu-mesa" target="_blank" rel="noopener"><code>Meari-Prototype/rk3588gpu-mesa</code></a>（基于 Mesa 26.0.8，D3D9/11/12、PanVK、Zink、Rusticl）</li>
+<li><strong>UEFI 固件上游贡献</strong>（<a href="https://github.com/edk2-porting/edk2-rk3588" target="_blank" rel="noopener"><code>edk2-porting/edk2-rk3588</code></a>）：
+<ul>
+<li><code>#291</code> I2S0 MCLK 输出修复</li>
+<li><code>#292</code> 按 <code>RKATAG_DDR_MEM</code> 映射 4GB 以上非连续内存（12GB 板必需）</li>
+<li><code>#293</code> Radxa ROCK 5T 板级支持</li>
+<li><code>#294</code> Issue：4ms PWM 周期下风扇低档不转</li>
+<li><code>#295</code> TSADC 启动与 ACPI 温控区</li>
+</ul></li>
+<li><strong>社区驱动上游贡献</strong>（<a href="https://github.com/worproject/Rockchip-Windows-Drivers" target="_blank" rel="noopener"><code>worproject/Rockchip-Windows-Drivers</code></a>）：
+<ul>
+<li><code>#63</code> <code>rk3588tsadc</code> 温度传感器驱动</li>
+<li><code>#64</code> / <code>#65</code> <code>csaudiork3x</code> HDMI 插孔与 DP0（SPDIF_TX2）音频支持</li>
+<li><code>#66</code> <code>pl330dma</code> 外设请求号分配修复</li>
+<li><code>#67</code> <code>rk3xi2c</code> 中断 DPC 处理修复</li>
+</ul></li>
+</ul>
+
+<hr>
+    </article>
+
+    <footer class="site-footer">
+      <span><a href="../../index.html">← 返回目录</a></span>
+      <span><a href="../index.html">English</a> · <a href="https://github.com/Meari-Prototype" target="_blank" rel="noopener">GitHub</a></span>
+    </footer>
+  </main>
+
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Image zoom">
+    <img id="lightbox-img" src="" alt="">
+  </div>
+
+  <script>
+    (function () {
+      var key = 'meari-theme';
+      var root = document.documentElement;
+      var saved = localStorage.getItem(key);
+      if (saved === 'dark' || saved === 'light') root.setAttribute('data-theme', saved);
+      var btn = document.getElementById('theme-toggle');
+      function label() {
+        var cur = root.getAttribute('data-theme');
+        if (!cur) cur = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        btn.textContent = cur === 'dark' ? 'Light' : 'Dark';
+      }
+      label();
+      btn.addEventListener('click', function () {
+        var cur = root.getAttribute('data-theme') || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+        var next = cur === 'dark' ? 'light' : 'dark';
+        root.setAttribute('data-theme', next);
+        localStorage.setItem(key, next);
+        label();
+      });
+
+      var lb = document.getElementById('lightbox');
+      var lbImg = document.getElementById('lightbox-img');
+      document.querySelectorAll('figure img').forEach(function (img) {
+        img.addEventListener('click', function () {
+          lbImg.src = img.src;
+          lbImg.alt = img.alt;
+          lb.classList.add('open');
+        });
+      });
+      lb.addEventListener('click', function () { lb.classList.remove('open'); });
+      document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') lb.classList.remove('open');
+      });
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,590 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>I just wanted Windows on my RK3588 for class; I ended up writing an ARM64 EL2 shim</title>
+  <meta name="description" content="How trying to bring an RK3588 board running Windows 11 ARM64 to class escalated into an EDK2 port, a WiFiCx driver, a WDDM 3.0 GPU stack, an ARM64 EL2 ITS shim, and a Cortex-M0 PCIe MSI doorbell forwarder.">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="I just wanted Windows on my RK3588 for class; I ended up writing an ARM64 EL2 shim">
+  <meta property="og:description" content="How trying to bring an RK3588 board running Windows 11 ARM64 to class escalated into an EDK2 port, a WiFiCx driver, a WDDM 3.0 GPU stack, an ARM64 EL2 ITS shim, and a Cortex-M0 PCIe MSI doorbell forwarder.">
+  <meta property="og:url" content="https://meari-prototype.github.io/rk3588-windows-el2-shim/">
+  <meta property="og:image" content="https://meari-prototype.github.io/rk3588-windows-el2-shim/images/gw-dashboard-127.0.0.1.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="I just wanted Windows on my RK3588 for class; I ended up writing an ARM64 EL2 shim">
+  <meta name="twitter:description" content="How trying to bring an RK3588 board running Windows 11 ARM64 to class escalated into an EDK2 port, a WiFiCx driver, a WDDM 3.0 GPU stack, an ARM64 EL2 ITS shim, and a Cortex-M0 PCIe MSI doorbell forwarder.">
+  <meta name="twitter:image" content="https://meari-prototype.github.io/rk3588-windows-el2-shim/images/gw-dashboard-127.0.0.1.png">
+  <link rel="stylesheet" href="../style.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="../index.html">Meari</a>
+      <nav class="nav-actions">
+        <a class="nav-link" href="./zh/index.html">中文版</a>
+        <a class="nav-link" href="https://github.com/Meari-Prototype" target="_blank" rel="noopener">GitHub</a>
+        <button class="theme-btn" id="theme-toggle" type="button" aria-label="Toggle color theme">Theme</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <article>
+      <h1>I just wanted Windows on my RK3588 for class; I ended up writing an ARM64 EL2 shim</h1>
+      <div class="post-meta"><span>2027-01-01</span><span>By Meari</span><span>RK3588 · Windows 11 ARM64 · EDK2 · WDDM 3.0 · GIC-600 ITS</span></div>
+<blockquote>
+<p><strong>Note:</strong> I don&#x27;t speak English—this post was translated from Chinese using Gemini, so please excuse any awkward phrasing or minor translation inaccuracies.</p>
+</blockquote>
+
+<figure class="figure-wide">
+  <img src="./images/gw-dashboard-127.0.0.1.png" alt="Local 127.0.0.1:8787 orchestrator dashboard showing 601 modules across 7 dependency tiers">
+  <figcaption>I originally just wanted to show PowerPoint slides in class. Three months later, my local <code>127.0.0.1:8787</code> orchestrator dashboard looks like this (originally in Chinese, auto-translated with Immersive Translate)—not a flashy sci-fi graph bragging about how many AI agents are spinning, just 601 modules, their dependency edges, and which fires are still queued for my single physical board. Click any image to zoom. (And yes, <code>T584 HDMI 2.1 FRL</code> is already quietly queued at top-left.)</figcaption>
+</figure>
+
+<p>If you zoom out and look at what I&#x27;ve spent the past few months doing, the whole thing radiates a persistent aura of absurdity:</p>
+
+<ul>
+<li>Instead of bringing a Mac or a Windows laptop to class, I brought an <strong>iPad + Magic Keyboard</strong>;</li>
+<li>Instead of using a commercial P2P remote desktop app—or normal SSH / Tailscale / VPN—I ran a <strong>self-hosted RustDesk relay</strong> (and later stacked an SSH reverse tunnel with server-side MFA on top of it);</li>
+<li>Instead of remoting into Linux or macOS like a normal developer, I remoted into <strong>Windows</strong>;</li>
+<li>When the classroom Wi-Fi acted up, instead of buying a cheap laptop or copying files to the iPad, my solution was to <strong>shove an entire Windows computer into my backpack</strong>;</li>
+<li>When picking hardware, instead of an x86 mini PC, I picked an <strong>ARM64 single-board computer (RK3588)</strong>;</li>
+<li>Because the board has no screen, instead of buying a cheap 8-inch portable monitor, I insisted on <strong>turning my iPad into its display</strong>;</li>
+<li>Instead of hunting for wall outlets, I powered it with a <strong>USB-PD trigger cable and a power bank</strong> (instant built-in UPS);</li>
+<li>When it turned out there was no Wi-Fi driver, instead of buying a $3 plug-and-play USB dongle, I <strong>wrote a full Windows ARM64 Wi-Fi 6 + Bluetooth driver from scratch</strong> (and even queried Japan&#x27;s Ministry of Internal Affairs and Communications database to handle a <strong>Giteki experimental radio waiver</strong> so I could legally transmit);</li>
+<li>Because a $2 HDMI dummy plug sticks awkwardly out of the case and felt like it would snap the port inside my backpack, I <strong>wrote a virtual display driver plus a complete WDDM 3.0 GPU driver</strong>;</li>
+<li><strong>The end result:</strong> I carry an all-in-one weird box in my backpack (soft router, all-flash NAS / NVMe enclosure, HDMI capture card, triple-display DP/HDMI output, local LLM inference box, <em>Civilization VI</em> console, mobile hotspot, Hyper-V / WSL 2 sandbox—you name it) wired to a power bank, walk into a lecture hall, gracefully flip open my <strong>iPad + Magic Keyboard</strong>, and operate a local, bare-metal <strong>Windows ARM64</strong> desktop. <strong>Wait a second—did I go through all of that just to DIY a Surface out of a dev board?!</strong></li>
+</ul>
+
+<p>It sounds unhinged. Yet if you rewind to late August 2026, there is a terrifying truth hiding underneath: <strong>every single step in this absurd chain felt completely reasonable in isolation at the moment I took it.</strong></p>
+
+<pre><code class="language-text">[Start] iPad Pro + Magic Keyboard for class -&gt; self-hosted RustDesk to home PC
+   |  Flaky campus Wi-Fi + 1-device limit
+   v
+Stuff a whole Windows box in my backpack (Radxa ROCK 5T + power bank UPS)
+   |  Non-coherent PCIe DMA -&gt; NVMe hangs during setup
+   v
+Apply community patch + wrap standalone driver so Windows Update won&#x27;t brick it
+   |  Still won&#x27;t install (no UEFI, SPL read hang, 12GB RAM hole, dead USB2)
+   v
+Port EDK2 + fix NIC / audio / thermal fan / SPI dual-boot
+   |  USB-C single-cable iPad link; hate the cable -&gt; check Wi-Fi: missing!
+   v
+48-hour AI sprint -&gt; full Wi-Fi 6 + BT driver (rtw89-win) + Giteki waiver
+   |  &quot;HDMI #2 dead?&quot; -&gt; wanted PPT-only D3D11; GPT 1.5/10 + 10x underest.
+   v
+80 days -&gt; full WDDM 3.0 GPU driver stack (rk3588gpu-win)
+   |  Hibernate round 1 hits 960k/s NVMe storm -&gt; finish Hyper-V/GPU-PV first
+   |  -&gt; round 2: 8-hour SD marathon uncovers 3 MS 24H2 bugs; still no HV + S4
+   v
+Open-source it anyway -&gt; wrangle 2.118M lines of complexity &amp; real game bugs
+   |  X bans me -&gt; post on Discord -&gt; asked for MSI -&gt; Mario&#x27;s reality check
+   v
+22 hardware experiments unmask GIC-600 ITS bypass switch: my hunch was right!
+   |  Previous hibernate work already built half the EL2 plumbing
+   v
+Ship working EL2 ITS shim (9 NVMe MSIs + real S4) -&gt; still no Hyper-V coexist
+   |  Mario tosses out a wild idea: spare MCU polling DRAM to write SETSPI?
+   v
+Build the hacky PMU Cortex-M0 doorbell forwarder (MSI + Hyper-V/VBS + S4)</code></pre>
+
+<p>I&#x27;m not going to dress this up as some grand architectural master plan. It is pure, textbook, runaway systems-engineering yak shaving. Every register address, bugcheck code, benchmark number, and disassembly finding below comes straight from real repositories and hardware logs from the last few months.</p>
+
+<hr>
+
+<h2 id="0-backstory-i-figured-how-hard-could-it-be-engineering">0. Backstory: &quot;I Figured, How Hard Could It Be?&quot; Engineering</h2>
+
+<p>The story starts in August 2026. Looking back, every decision I made ran on one dangerously simple heuristic: <strong>&quot;If software can solve it, don&#x27;t spend money on hardware; if you must buy hardware, optimize for value. First, look at what I already have on hand… wait, I have a slightly crazy idea that just might work.&quot;</strong> Spend enough time around low-level systems and you develop a bad habit: whenever normal people would just go buy a laptop, your brain insists that as long as the silicon isn&#x27;t broken, everything else is &quot;just a small software problem.&quot;</p>
+
+<p><strong>Hardware already on hand #1: an iPad Pro 2020 (A12Z) + Magic Keyboard.</strong> Even if the A12Z is no M-series chip, that 12.9-inch native 120Hz ProMotion screen plus 8+ hours of battery life while streaming a remote desktop is hard to beat for class. The catch is iPadOS: great for presenting finished slides, miserable for actually <em>making</em> or <em>editing</em> a PowerPoint on the spot, and completely locked down with no real shell or filesystem access. <strong>I figured:</strong> the hardware is already this good—just stream my existing Windows desktop from home and call it a day.</p>
+
+<p><strong>So I started with remote desktop software.</strong> I began with the free StarDesk client, which worked fine on good Wi-Fi but constantly dropped, stuttered, or lost signal outside. <strong>I figured:</strong> I have Azure for Students credit—spin up a free-tier ARM VM (<code>Standard_B2pts_v2</code> in Japan East, where the only fixed cost is ~$3.65/month for a static public IP), host my own <strong>RustDesk</strong> relay, and layer a PAM-MFA SSH reverse tunnel on top. Problem solved. Except no self-hosted tunnel can beat classroom networking reality: dead zones, jitter, and a bizarre campus policy limiting each student to <strong>one device on campus Wi-Fi at a time</strong>.</p>
+
+<p><strong>By late September, it hit me: every single headache so far came from relying on a remote network. Why not just put a tiny local computer in my backpack and connect directly?</strong> Running the numbers on peripherals triggered the exact same loop:</p>
+
+<ul>
+<li><strong>Display:</strong> Portable monitors with built-in batteries usually top out at 2–3 hours, have hit-or-miss panels, and add cable/power drama. Every single downside of buying a portable monitor vanished the second I looked at my existing iPad Pro—especially since I already owned an <strong>HDMI-to-USB-C capture card</strong>. Why buy a worse screen?</li>
+<li><strong>Host:</strong> Decent barebones x86 mini PCs start at <strong>¥4,000+ (~$550+)</strong> and easily hit <strong>¥7,000–8,000+ (~$1,000+)</strong> before you even buy inflated RAM—and they aren&#x27;t even that small. Meanwhile, ARM SBCs start at a few hundred to just over a thousand RMB with onboard memory included. I built my main desktop from loose parts anyway, and I had dabbled in Windows on ARM on a Xiaomi Pad 5 years ago (even opening a <a href="https://github.com/erdilS/Port-Windows-11-Xiaomi-Pad-5/issues/389" target="_blank" rel="noopener">battery-charging debugging issue</a>, though in hindsight my lack of experience probably made me look a little silly). <strong>I figured</strong> a WoA compute box ought to work! All I wanted was <strong>Gmail, Google Classroom, PowerPoint, and PDFs</strong>—surely any modern CPU can handle that?</li>
+</ul>
+
+<p><strong>So I ordered a Radxa ROCK 5T V1.2.</strong> I originally wanted the cheaper 8GB model, but it was out of stock—only the 12GB version was available at ¥1,825 (~$255). Together with the dedicated metal case, 6240B heatsink, and 60W PSU, the whole kit came to <strong>¥2,034 (~$285)</strong>—still far cheaper than an x86 barebones kit. In the same order I tossed in a good-looking hardware IP-KVM from the same vendor, the <strong>Radxa Linkr</strong> (originally as a safety net for my home PC, since software remote desktop hates reboots and my home WD_BLACK SN770 data drive kept dropping offline under Windows 11 24H2&#x27;s infamous HMB bug—little did I know it would end up spending its entire life helping me debug drivers, capture UEFI screens, and rescue BSODs on the ROCK 5T). On paper, the ROCK 5T looked like a dream board: 8-core RK3588, 12GB LPDDR5, dual M.2 NVMe, dual 2.5GbE, Wi-Fi 6 + BT, 4G slot, dual HDMI out + HDMI in + USB-C DP, 3.5mm audio, PWM fan, and wide 9–20V DC input (one PD trigger cable + power bank = instant portable UPS). Assembled in its matte black metal case with two stubby antennas and a palm-sized footprint, it looked like the ideal pocket machine. For the OS, I insisted on <strong>Windows 11 IoT Enterprise LTSC 2024 ARM64 (24H2, Build 26100)</strong>: LTSC for minimal bloat, fewer updates, and no wasted RAM/disk (pulling only what I need from Microsoft&#x27;s servers), and Windows out of habit—when running coding agents heavily, UAC elevation prompts feel much saner than <code>sudo</code>, I&#x27;ve been burned on Linux before by an agent <code>rm -rf</code>-ing a repo (forcing me to write regex scripts to reconstruct the codebase from tool logs), and both my university Office suite and a pile of legacy utilities are Windows-only.</p>
+
+<p>By normal human logic, none of the hardware was broken—everything worked fine under Linux—so installing Windows shouldn&#x27;t turn every port into a side quest, right? The moment Windows booted, reality set in: <strong>every piece of hardware was sitting right there in working order; as far as Windows was concerned, almost none of it existed. Ports included—drivers sold separately (write them yourself).</strong> Looking back at that dream spec sheet now, the only thing on the entire board that worked without drama was apparently the DC power jack… because even the CPU didn&#x27;t support dynamic frequency scaling.</p>
+
+<p>If I had known how much technical debt the next 90 days held, I would have closed the browser and bought a used ThinkPad.</p>
+
+<hr>
+
+<h2 id="1-wait-why-can-t-i-just-plug-in-an-nvme-drive">1. &quot;Wait, why can&#x27;t I just plug in an NVMe drive?&quot;</h2>
+
+<p>Step one hit RK3588 hardware reality head-on: <strong>its PCIe DMA is not cache-coherent (ACPI <code>_CCA = 0</code>)</strong>. Windows&#x27; inbox <code>stornvme.sys</code> assumes coherent PCIe DMA, so the machine hangs during initialization—even inside WinPE.</p>
+
+<p>Thankfully, the community had paved this road: Doug Cook maintains a patched <code>stornvme.sys</code> (<code>storage_fix8a</code>, test-signed) in <code>worproject/Rockchip-Windows-Drivers</code>. Slipstreaming it into <code>boot.wim</code> and the OS image with test signing enabled finally made the drive usable.</p>
+
+<p>Then the very first Windows Cumulative Update (KB5129195, to <code>26100.9457</code>) blew up:</p>
+
+<ul>
+<li>Overwriting <code>System32\drivers\stornvme.sys</code> in place corrupted the component store because it is hard-linked into <code>WinSxS</code>/<code>DriverStore</code>, making the update fail with <code>0x800f0991</code>;</li>
+<li>Even after repairing the store with DISM, the update dutifully swapped Microsoft&#x27;s stock <code>stornvme.sys</code> back in on shutdown, locking up the very next boot.</li>
+</ul>
+
+<p>So I repackaged the patched binary as an independent driver package, <code>rk3588nvme.sys</code>: a standalone INF matching <code>PCI\CC_010802</code>, <code>FeatureScore = 0x80</code> + <code>AllSigningEqual=1</code> to outrank the inbox driver, a <code>DenyDeviceIDs</code> policy locking down the NVMe controller, and interrupt coalescing bumped to <code>* 8</code>. Microsoft can update <code>stornvme.sys</code> all it wants now; my boot drive doesn&#x27;t care.</p>
+
+<hr>
+
+<h2 id="2-okay-nvme-works-why-still-no-windows">2. &quot;Okay, NVMe works—why still no Windows?&quot;</h2>
+
+<p>Windows needs UEFI + ACPI, and upstream <code>edk2-porting/edk2-rk3588</code> didn&#x27;t support the ROCK 5T yet. So I started porting the firmware and ran straight into four consecutive walls:</p>
+
+<ol>
+<li><strong>You can&#x27;t just copy-paste ROCK 5B+:</strong> Going page by page through the v1.2 schematic revealed that the GPIOs 5B+ drives high to power Wi-Fi are actually Type-C SBU DC detect (<code>GPIO0_C4</code>) and the second 2.5GbE NIC&#x27;s reset pin (<code>GPIO4_A2</code>) on the 5T; SPI Flash sits on <code>FSPI_M2</code> instead of <code>FSPI_M1</code>; and ComboPHY2 is wired to the second RTL8125B rather than USB3.</li>
+<li><strong>First boot drops straight to MaskROM:</strong> Flashing my EDK2 FIT image to SD and booting threw <code>MMC error: The cmd index is 0, ret is -110</code> while loading the 5MB <code>BL33_AP_UEFI.Fv</code>, resetting straight into MaskROM. Disassembly showed that Radxa&#x27;s SPI SPL (<code>rk2410-2017.09</code>, rkbin v1.13+) <strong>hangs the SD controller on a single 5MB read</strong> (Radxa&#x27;s own U-Boot is only ~1.2MB, so it never trips over this). The fix was delightfully low-tech: <code>mkfit-split.sh</code> slices the 5MB firmware into five 1MB loadables. SPL reads them one by one, every hash passes.</li>
+<li><strong><code>SError Exception</code> in DXE:</strong> Faulting address <code>X0 = 0x180000000</code> (the 6GB mark). Checking Linux&#x27;s <code>/proc/iomem</code> explained why: on my <strong>12GB (4-channel × 3GB) LPDDR5</strong> board—the one I only bought because 8GB was out of stock—memory above 4GB isn&#x27;t contiguous. There&#x27;s a giant hole in the middle: Upstream <code>Rk3588Mem.c</code> hardcoded a contiguous mapping above 4GB, so UEFI tried loading a driver into thin air. I rewrote the silicon layer to parse the <code>RKATAG_DDR_MEM</code> ATAG left at <code>0x1FE000</code> by DDR init and map the real banks.
+<pre><code class="language-text">0x0_0020_0000 - 0x0_EFFF_FFFF   Low 3.75 GB
+0x1_0000_0000 - 0x1_7FFF_FFFF   2 GB
+[0x1_8000_0000 - 0x2_EFFF_FFFF  HOLE!]
+0x2_F000_0000 - 0x2_FFFF_FFFF   256 MB
+0x4_0000_0000 - 0x5_7FFF_FFFF   6 GB</code></pre></li>
+<li><strong>The WinPE &amp; fresh-install gauntlet:</strong>
+<ul>
+<li><strong>USB 2.0 is DOA on a fresh install (two separate ways):</strong> First, RK3588&#x27;s USB 2.0 EHCI (<code>ACPI\RKCP0D20</code>) is also non-coherent; Windows&#x27; stock <code>usbehci</code> breaks doing interlocked ops on uncached common buffers unless you offline-inject the community <code>usbehci_nointerlocked</code> package (<code>NoInterlockedOpOnCommonBuffers = 1</code>, test-signed) into both <code>boot.wim</code> and <code>install.wim</code>—without it, not only are the USB 2.0 ports dead, the onboard FE1.1s hub carrying Bluetooth and the 4G slot vanishes too. Second, Microsoft simply doesn&#x27;t ship a USB 1.1 <code>usbohci</code> driver on Windows ARM64, and most keyboards and mice are USB 1.1 low/full-speed devices. That produces the absurd sight of <strong>a keyboard and mouse plugged into the black USB 2.0 ports working fine in UEFI and going completely dead the instant WinPE loads</strong>—you have to move them to the blue USB 3.0 (xHCI) ports or stick a USB 2.0 hub in between.</li>
+<li><strong>Setup can&#x27;t see the install media:</strong> <code>dwcmshc</code> stalled at Code 51 waiting on its card-detect pin (<code>GPIO0_A4</code>), so <code>rk3xgpio</code> (<code>ACPI\RKCP3002</code>) had to go into <code>boot.wim</code> too. Then I discovered 24H2 WinPE had dropped both <code>findstr.exe</code> and <code>xcopy.exe</code>, forcing an on-the-spot rewrite of my install script.</li>
+</ul></li>
+</ol>
+
+<p>On the evening of October 3, 2026, Windows 11 reached the desktop on this RK3588 for the first time.</p>
+
+<p>I immediately cleaned up the surrounding fires:</p>
+
+<ul>
+<li>Windows Update&#x27;s Realtek <code>rtcx21arm64</code> BSODed on any real network traffic → compiled community <code>if_re</code> for both 2.5GbE ports;</li>
+<li>Silent 3.5mm headphone jack → wrote a tiny register-peek driver (<code>rk3588peek</code>) and found UEFI forgot to ungate <code>i2s0_mclkout_to_io</code> in <code>SYS_GRF_SOC_CON6</code> and set the mux in <code>CRU_CLKSEL_CON28</code>;</li>
+<li><strong>The fan did nothing at low temps and suddenly screamed at full blast when hot.</strong> I figured I&#x27;d just tweak the fan curve in Windows—only to discover <strong>Windows had no thermal zone at all.</strong> Two separate bugs stacked together: upstream firmware hardcoded a 4 ms (250 Hz) PWM period, under which the Radxa 6240B heatsink stalls at 25%/50% duty and only spins up at 100% (restoring the vendor DTS&#x27;s 60 µs period got smooth 25% spin-up, <code>#294</code>); meanwhile UEFI never initialized TSADC or exposed an ACPI thermal zone, and Windows won&#x27;t poll <code>_TMP</code> via <code>_TZP</code> without a sensor driver. So I added TSADC init + ACPI <code>TZ00</code> in firmware (<code>#295</code>) and wrote a KMDF thermal sensor driver <code>rk3588tsadc</code> (<code>#63</code>)—accidentally misconfiguring the clock in <code>release5</code> so it faithfully reported 115.2°C and made Windows emergency-shutdown three boots in a row until I dug the answer out of the offline <code>SYSTEM</code> registry hive from Armbian;</li>
+<li>Flashed EDK2 to SPI NOR and set up GRUB dual-boot on NVMe: <strong>Armbian by default, Windows via one-shot UEFI <code>BootNext</code></strong>. This single piece of infrastructure saved my sanity for the next three months—no matter how badly a driver BSODed Windows, rebooting dropped straight back into Linux to repair the NTFS volume without pulling a single card;</li>
+<li>Also fixed FUSB302 Type-C 5V VBUS detection and RK806 PMIC power-off polarity.</li>
+</ul>
+
+<p>That opening stretch yielded 4 PRs (<code>#291</code>, <code>#292</code>, <code>#293</code>, <code>#295</code>) + 1 Issue (<code>#294</code>) to <code>edk2-rk3588</code>, plus PR <code>#63</code> (and later <code>#64</code>–<code>#67</code>) to <code>Rockchip-Windows-Drivers</code>.</p>
+
+<hr>
+
+<h2 id="3-no-portable-monitor-no-usb-dongle-wait-where-s-the-wi-fi">3. No portable monitor, no USB dongle: &quot;Wait, where&#x27;s the Wi-Fi?&quot;</h2>
+
+<p>With Windows up, I returned to the original goal: <strong>using the iPad as its screen.</strong></p>
+
+<p>First, on the Armbian side, I wired up a <strong>single-cable USB-C connection to the iPad</strong> using Linux USB Composite Gadget: CDC-ECM networking (<code>dnsmasq</code> intentionally omitting router/DNS so it wouldn&#x27;t hijack the iPad&#x27;s internet) + a UVC 1080p60 MJPEG hardware-encoded virtual webcam (fallback display if remote desktop died) + UAC2 audio, with RustDesk running over <code>10.55.0.1</code>. Along the way I fixed two layered USB-PD 3.0 bugs in Rockchip&#x27;s vendor <code>tcpm</code> (the iPad sent <code>Get_Source_Cap_Extended</code>, got <code>Not_Supported</code>, triggered <code>Soft_Reset</code> after three tries, and after ten rounds the board issued a <code>Hard_Reset</code> cutting VBUS every 1–7 seconds—fixed by pinning <code>pd-revision = 0x0200</code> and disabling <code>altmodes</code> in DT).</p>
+
+<p>A wired tether worked, but dragging a thick cable across a lecture desk didn&#x27;t feel clean. With the one-device campus Wi-Fi rule, letting Windows host its own hotspot or stream over local Wi-Fi would be way nicer.</p>
+
+<p>I booted back into Windows, opened Device Manager, and stared: <strong>where&#x27;s the Wi-Fi?</strong></p>
+
+<p>The onboard M.2 E-Key card is a Realtek <strong>RTL8852BE</strong> (<code>PCI\VEN_10EC&amp;DEV_B852</code>). It has no Windows ARM64 driver—not from Realtek, not on Windows Update, not from the community. In fact, there wasn&#x27;t even a single open-source Windows WiFiCx driver running on real hardware anywhere on the internet to use as a reference.</p>
+
+<p>Any sane person buys a $3 plug-and-play USB Wi-Fi dongle right here and calls it a day. Instead, I looked at Linux&#x27;s upstream <code>rtw89</code> code, looked at the AI tools sitting open on my desk, and <strong>figured: all the registers and protocol logic are right here in plain sight—how hard could writing a Windows Wi-Fi driver from scratch really be?</strong></p>
+
+<p>After a day of architecture research on October 4, <strong>in under 48 hours (October 5, 03:19 to October 6, 19:36)</strong>, I built and shipped <a href="https://github.com/Meari-Prototype/rtw89-win" target="_blank" rel="noopener"><code>rtw89-win</code></a> (v0.0.11.2, later extended with full Wi-Fi Direct P2P for Miracast to v0.0.12.22; 251 internal commits, ~<strong>65.7k LOC</strong> of original C/C++ excluding upstream code).</p>
+
+<p>Pulling that off in two days came down to a very restrained layering strategy:</p>
+
+<pre><code class="language-text">WiFiCx 1.1 / NetAdapterCx 2.4 frontend    (C++ / MSVC WDK)   wificx/
+        |  C boundary
+Custom mac80211 shim + MLME state machine (C / Clang)        mac/
+        |  ieee80211_ops
+Upstream Linux rtw89 (unmodified!)        (C / Clang)        third_party/rtw89/
+        |  Linux kernel API
+Custom compat layer (FreeBSD LinuxKPI)    (C / Clang)        compat/
+        |  rtwk_* primitives
+Windows Kernel / KMDF                     (C / MSVC WDK)     driver/</code></pre>
+
+<p>A few engineering highlights:</p>
+
+<ul>
+<li><strong>Clang MinGW objects linked straight into an MSVC WDK driver:</strong> Upstream <code>rtw89</code> has ~230 GNU range <code>case a ... b</code> statements and 66 <code>read_poll_timeout</code> uses that MSVC won&#x27;t compile—worse, ~300 bitfields overlay raw firmware H2C/C2H packets and efuse layouts and require GCC bitfield packing, while Clang&#x27;s <code>-mno-ms-bitfields</code> only works under the <code>aarch64-w64-mingw32</code> target. On ARM64, MinGW and MSVC share identical calling conventions, LLP64 types, <code>x18</code> reservation, and COFF relocations; with <code>-mgeneral-regs-only -ffreestanding</code>, Clang <code>.obj</code> files link seamlessly into the WDK driver.</li>
+<li><strong>Clean BSD-3-Clause licensing:</strong> Upstream <code>rtw89</code> is dual-licensed BSD-3-Clause, and instead of touching GPL Linux headers, the compat layer adapts BSD-licensed FreeBSD LinuxKPI headers.</li>
+<li><strong>Foreshadowing (first encounter with an INTx level-triggered storm):</strong> While testing M6 firmware error recovery (SER), the board hit <code>DPC_WATCHDOG_VIOLATION (0x133)</code> twice in a row. <code>rtw89</code>&#x27;s ISR returns <code>IRQ_HANDLED</code> without touching hardware when <code>rtwpci-&gt;running == false</code>—harmless with edge-triggered MSI, fatal on RK3588&#x27;s <strong>level-triggered INTx</strong>, where the chip holds the line asserted and traps CPU0 in an infinite ISR loop. Masking <code>PCIE_HIMR00/10</code> in the stopped state fixed it. (I had no idea that exact ghost would return two months later.)</li>
+<li><strong>Full stack + Bluetooth + Japanese radio compliance:</strong> WPA2-PSK, WPA3-SAE + PMF, A-MPDU aggregation, 110 ms SER recovery, 5 GHz VHT80 (134 Mbps measured), Windows Mobile Hotspot (Wi-Fi Direct GO), and Wi-Fi Direct P2P all worked. I also wrote a KMDF Bluetooth lower filter (<code>rtkbtflt</code>) under Microsoft&#x27;s inbox <code>bth.inf</code> to upload <code>rtl8852bu_fw.bin</code> on boot and D3→D0 for Bluetooth/BLE pairing. And because I live in Japan, I even queried the MIC&#x27;s <strong>Giteki</strong> certification API and handled Japan&#x27;s <strong>experimental radio waiver</strong> (特例制度) so my home-brew driver could transmit legally.</li>
+</ul>
+
+<hr>
+
+<h2 id="4-why-is-hdmi-port-2-dead-a-full-wddm-3-0-gpu-driver">4. &quot;Why is HDMI port #2 dead?&quot; → A full WDDM 3.0 GPU driver</h2>
+
+<p>Wi-Fi worked. Next up: displays and casting. I plugged in a cable: <strong>why is HDMI port #2 putting out no signal?</strong></p>
+
+<p>Without a GPU driver, Windows falls back to Microsoft Basic Display Adapter on the single 1080p60 UEFI GOP framebuffer—pure CPU software rendering where dragging a window drops frames and feels sluggish, and the second HDMI port (SoC HDMI1 / VP1) stays completely dark. (By coincidence, the +5V protection diode D2 on my board&#x27;s HDMI 1 port later failed open, meaning my bus-powered Linkr capture unit could <em>only</em> run on port #2.)</p>
+
+<p>Seeing no GPU driver, the normal reaction is: <em>&quot;Oh, easy—just grab the driver from Windows Update.&quot;</em> — <strong>What do you mean no such driver exists?!</strong></p>
+
+<p>Initially I only wanted a minimal display driver to light up port #2 and replace my <strong>HDMI dummy plug</strong> with a virtual display—I <em>had</em> bought a $2 dummy plug, but sticking out the back of the case it felt guaranteed to bend the port inside my backpack (early on I built a stopgap <code>rk3588disp.sys</code> KMDOD + <code>IddCx</code> forwarding framebuffers over <code>D3DKMTEscape</code>). Still, the VOP2 and HDMI PHY manuals were already open, and a Mali-G610 was sitting right there doing nothing. I couldn&#x27;t suffer through choppy CPU-rendered desktops in class forever.</p>
+
+<p><strong>I figured: fine, I&#x27;ll just write a real GPU driver.</strong></p>
+
+<p>At first I showed remarkable restraint. Starting on October 8, my scope was strictly <strong>D3D11 Feature Level 11_0</strong>—no hardware video encode/decode, no D3D12, no D3D9, no ray tracing, no tessellation. All I wanted was smooth PowerPoint playback in my school&#x27;s Office suite! Because the early half was mostly porting existing Mesa components, things sailed along smoothly; <strong>in just over two weeks it was done</strong>, running daily apps with zero crashes and no tearing.</p>
+
+<p>Thinking it felt wasteful to keep to myself, I considered open-sourcing it. Before going public, I wanted a sanity check to make sure it wasn&#x27;t just a flashy piece of e-waste. Gemini 4 didn&#x27;t exist yet and my Claude quota was tight and shared with web, so I pasted my polished README into web GPT, figuring the old veteran would give me a grounded review.</p>
+
+<p><strong>I walked straight into the most defensively hedged brick wall in the AI world.</strong></p>
+
+<p>This master of corporate CYA filled my entire screen with textbook disclaimer prose: <strong>&quot;real risks…&quot;, &quot;has research-grade value…&quot; (polite AI-speak for &quot;useless in practice&quot;), &quot;needs to be properly contextualized…&quot;, &quot;testing is overly concentrated on one platform…&quot;, &quot;kernel code must undergo independent verification, especially manual review…&quot;, &quot;not yet at production maturity…&quot;, &quot;two practical issues worth flagging…&quot;</strong>—and slapped a cold <strong><code>1.5 / 10</code></strong> on it. Any normal person feels the sky fall reading that. I genuinely wondered if I was just a script kiddie—until I read its deductions: almost every ding was for missing D3D12, missing D3D9, missing hardware video codecs, and missing advanced features.</p>
+
+<p>Then AI landed its <strong>second blow</strong>: stung by the score, I asked it for a rough effort and LOC estimate to fill in all those missing features. Normally AI <em>overestimates</em> schedules (thinking in traditional human-months). Yet the auto-generated roadmap and <code>NOW.html</code> dashboard waved the remaining unimplemented modules away as tiny:</p>
+
+<ul>
+<li>Built-in virtual display (<code>idd/</code>): <strong>estimated 300–500 LOC</strong> (actual: <strong>13.1k LOC</strong>);</li>
+<li>D3D9 UMD: <strong>estimated ~5,450 LOC</strong> (actual frontend alone: <strong>26.8k LOC</strong>);</li>
+<li>Video decode/encode: <strong>estimated ~30.4k + 12.7k tests</strong> (actual across KMD + Mesa + tests: <strong>&gt;300k LOC</strong>);</li>
+<li>D3D12 driver: <strong>estimated ~53k + 22k tests</strong> (actual: <strong>~210k implementation + ~500k tests</strong>);</li>
+<li><strong>Throwing in D3D12, D3D9, video codecs, D3D11 11_1, GPU virtualization, HAGS, and HDR/MPO totaled an estimated ~191k LOC</strong> (on top of ~164k already written—barely doubling the repo!).</li>
+</ul>
+
+<p>Think about it: all of those features follow public specs—no constant board reboots, no staring at a physical monitor to verify output, tiny line counts, and DeepSeek was cruising right along. <strong>I figured: that&#x27;s maybe 10 days of work, plus one afternoon to tidy up, and I can ship it… right?</strong> So I greenlit all eight &quot;TBD&quot; items (that incriminating commit is still in git).</p>
+
+<p>…Can someone explain why AI chronically overestimates everyone else&#x27;s projects, yet delivered a <strong>10× underestimate</strong> on mine?!</p>
+
+<p>From <strong>October 8, 2026</strong>, that turned into <strong>80 straight days</strong>: <strong>17,958 commits</strong> in <a href="https://github.com/Meari-Prototype/rk3588gpu-win" target="_blank" rel="noopener"><code>rk3588gpu-win</code></a> plus <strong>4,939 commits</strong> in our Mesa 26.0.8 fork <a href="https://github.com/Meari-Prototype/rk3588gpu-mesa" target="_blank" rel="noopener"><code>rk3588gpu-mesa</code></a>. The public repo contains over <strong>306k LOC</strong> of original driver code (KMD <code>driver/</code>, virtual display <code>idd/</code>, hardware MFT codecs, HDMI-RX capture &amp; audio <code>hdmirx/</code>, USB-C DP Alt Mode connector driver <code>usbc/</code>, forwarding shims, and ACPI tables), <strong>&gt;328k LOC</strong> of test probes and tooling, and <strong>2,460 docs / 313k lines</strong> of module documentation (including the Mesa delta, the full audit hit <strong>2.118M LOC</strong>).</p>
+
+<p>What started as &quot;light up HDMI port #2&quot; ended up wrapping almost every multimedia and display block on the RK3588—and turned the box in my backpack into a genuinely absurd Swiss Army knife:</p>
+
+<ul>
+<li><strong>Display, virtual monitors &amp; capture:</strong> Full GPU DWM compositing; dual HDMI 2.0 4K@60 with hotplug + USB-C DP Alt Mode triple-display; HDR10, 10-bit dithering, 3×4 color matrix, DDC/CI, hardware cursor, MPO, fullscreen Direct Flip, stereo 3D; built-in <code>IddCx</code> virtual displays (1–4 monitors, goodbye dummy plug); HDMI-RX exposed as a native Windows webcam + mic; plus 4 more PRs to <code>Rockchip-Windows-Drivers</code> (HDMI/DP audio jacks, PL330 DMA request mapping, I2C DPC fix).</li>
+<li><strong>Graphics &amp; compute suite:</strong> D3D9, D3D10/10.1, D3D11 (11_1), D3D12 (Mali-G610 has no mesh-shader or RT hardware, so we emulated Mesh Shaders and <strong>Ray Tracing Tier 1.2</strong> on compute shaders), Vulkan 1.4, OpenGL 4.6 (via Zink), OpenCL 3.0, DirectML / ONNX Runtime, WebGL / WebGPU, and Vulkan LLM inference in <code>llama.cpp</code> / Ollama.</li>
+<li><strong>Hardware video codecs:</strong> H.264 (including High 10), HEVC Main10, VP9, AV1, MPEG-1/2/4, VP8, JPEG decode; dual-core H.264/HEVC encode (D3D11, D3D12, Vulkan, DXVA2, and Media Foundation MFT).</li>
+<li><strong>Real games verified on hardware:</strong> <em>VA-11 Hall-A</em> (D3D9), <em>Hollow Knight: Silksong</em> (D3D11), <em>Civilization VI</em> (D3D12), <em>Minecraft Bedrock</em> (D3D12), <em>Satisfactory</em> (Vulkan), <em>Slay the Spire</em> (OpenGL).</li>
+<li><strong>Scheduling &amp; thermals:</strong> Hardware-Accelerated GPU Scheduling (HAGS), preemption, engine-level TDR reset (without tearing down the desktop), automatic slicing of 500ms+ compute dispatches to dodge the 2s TDR timeout, and GPU DVFS/thermal throttling hooked into <code>rk3588tsadc</code>.</li>
+</ul>
+
+<figure class="figure-wide">
+  <div class="figure-grid">
+    <img src="./images/d3d12-minecraft-bedrock.jpg" alt="Minecraft Bedrock running via D3D12 on RK3588 Windows 11 ARM64" loading="lazy">
+    <img src="./images/d3d12-civilization-vi.jpg" alt="Civilization VI running via D3D12 on RK3588 Windows 11 ARM64" loading="lazy">
+  </div>
+  <figcaption>Direct3D 12 games (<em>Minecraft Bedrock</em> and <em>Civilization VI</em>) running natively on Windows 11 ARM64 on the Radxa ROCK 5T via the custom WDDM 3.0 GPU stack.</figcaption>
+</figure>
+
+<blockquote>
+<p><strong>A darkly funny detour:</strong> To get native wireless display casting working, I implemented both Wi-Fi Direct P2P in <code>rtw89-win</code> and Miracast post-composition (<code>PostComp</code>) in the GPU driver. The picture came through crystal clear—and then moving the mouse on the receiver sent the cursor flying wildly across the screen. Turned out Windows&#x27; inbox Miracast receiver stuffs <code>0–65535</code> normalized coordinates directly into an 8-bit relative mouse report… After writing two entire kernel drivers, the last mile of wireless casting got blocked by Microsoft itself.</p>
+</blockquote>
+
+<hr>
+
+<h2 id="5-hibernation-in-two-rounds-quick-fix-nvme-irq-storm-finish-virtualization-first-8-hour-overnight-marathon">5. Hibernation in two rounds: quick fix → NVMe IRQ storm → finish virtualization first → 8-hour overnight marathon</h2>
+
+<p>Once the WDDM core was up, one item lingered on the power-management checklist: <strong>S4 hibernation &amp; warm resume (<code>KMD-HIB</code>)</strong>—suspending GPU CSF queues, preserving page tables and allocations across power-off, and resuming cleanly.</p>
+
+<p>This fight lasted <strong>two rounds</strong>, with an entire virtualization stack jammed right in the middle.</p>
+
+<h3 id="5-1-round-1-past-0x00040049-straight-into-an-nvme-irq-storm">5.1 Round 1 (late Oct – Nov 7): past <code>0x00040049</code>, straight into an NVMe IRQ storm</h3>
+
+<p>Late October S4 tests failed twice to resume (incidentally exposing that the PMIC wasn&#x27;t cutting power on shutdown). I implemented GPU warm power-off/resume (passing 20 simulated cycles) and fixed RK806 <code>PWRCTRL1</code> polarity in firmware so shutdown actually cut power.</p>
+
+<p>With real power-off working, <strong>Round 1 on NVMe</strong> immediately hit two landmines:</p>
+
+<ol>
+<li><strong><code>volmgr 161</code> + <code>BugCheckProgress = 0x00040049</code>:</strong> Running <code>shutdown /h</code> powered off cleanly, then the next boot skipped resume and fell back to Armbian. Offline disassembly of <code>ntkrnlmp.exe</code>, <code>crashdmp.sys</code>, <code>dumpstorport.sys</code>, and <code>rk3588nvme.sys</code> cracked it: the <code>hiberfil.sys</code> header checksum matched under <code>HIBR</code>, yet the on-disk signature had been flipped to <code>WAKE</code>—meaning the image wrote cleanly and <code>winresume.efi</code> <em>did</em> try to resume. <code>0x49</code> was <code>crashdmp</code> opcode 2 (<code>HwFindAdapter</code> in the dump stack). The patched <code>rk3588nvme.sys</code> kept a static <code>.data</code> buffer and an in-use flag that was <strong>only cleared in <code>ScsiStopAdapter</code>, never in dump mode</strong>. Pre-init before hibernation set the flag; resume&#x27;s <code>hiber_</code> stack tripped over <code>flag == 1</code>, bugchecked <code>0xA0</code>, and when writing the crash dump the <code>dump_</code> stack tripped over the exact same flag (<code>0x00040049</code>).</li>
+<li><strong>A 960,000/sec NVMe interrupt storm:</strong> Setting <code>CrashControl\ResumeCapable = 0</code> bypassed the second init (letting <code>winresume</code> read the whole image upfront) and cleared <code>0x00040049</code>! The kernel woke up—the screen went dim for two solid minutes—and out popped <strong><code>DPC_WATCHDOG_VIOLATION (0x133)</code></strong>. Opening the dump in WinDbg and looking at <code>!intstats /w</code>, I frowned:</li>
+</ol>
+
+<pre><code class="language-text">IRQ(GSIV) 0x11f  storport!RaidpAdapterInterruptRoutine
+CPU 0:  ISR = 115,955,295 (~960k/sec!),  DPC = 1</code></pre>
+
+<p>The power worker thread deadlocked for two minutes waiting on <code>\Driver\rk3588nvme</code>&#x27;s D0 wake IRP while CPU0 drowned in nearly a million level-triggered INTx interrupts per second. I stayed up writing a tiny UEFI app, <code>nvmequiesce</code>, to flush caches and drop <code>CC.EN</code> until <code>CSTS.RDY = 0</code> before leaving firmware—and real resume <em>still</em> racked up <strong>87.35 million ISRs</strong> and died with the exact same <code>0x133</code>. The GPU driver wasn&#x27;t even next in line to get its D0 wake call.</p>
+
+<p>Clearly, quick registry tweaks and pre-boot quiescing weren&#x27;t going to cut it.</p>
+
+<h3 id="5-2-halftime-pivot-fixing-hibernate-might-break-virtualization-let-s-finish-virtualization-first">5.2 Halftime pivot (late Oct – Dec 10): &quot;Fixing hibernate might break virtualization? Let&#x27;s finish virtualization first!&quot;</h3>
+
+<p>Digging any deeper into hibernate (touching firmware, swapping TF-A, or dropping to EL1) risked breaking EL2 virtualization. So I paused hibernate while EL2 was still rock-solid and finished the full <strong>GPU-PV (GPU paravirtualization)</strong> stack in <code>rk3588gpu-win</code>, flipping <code>GpuPv</code> on by default on December 10:</p>
+
+<ul>
+<li>Microsoft&#x27;s ARM64 Hypervisor (<code>hvaa64</code>) running in EL2, with <code>ParavirtualizationSupported</code>, VM process hardening, Escape allowlists, and teardown cleanup in the KMD;</li>
+<li><strong>ARM64 Windows guests in Hyper-V</strong> sharing the Mali-G610 over VMBus for D3D11, Vulkan, OpenGL, and OpenCL;</li>
+<li><strong>WSL 2 Linux guests</strong> wired end-to-end with a Linux-built PanVK UMD talking to <code>/dev/dxg</code>, running hardware-accelerated Vulkan and OpenGL ES (via Zink) right inside WSL 2.</li>
+</ul>
+
+<h3 id="5-3-round-2-switching-boot-media-an-8-hour-overnight-marathon-that-uncovered-3-native-microsoft-bugs">5.3 Round 2 (Dec 12 – 21): switching boot media + an 8-hour overnight marathon that uncovered 3 native Microsoft bugs</h3>
+
+<p>With graphics, video, and virtualization wrapped up, I took one more serious swing at hibernate before open-sourcing. To sidestep the NVMe IRQ storm, I tried a USB drive first (USB dump stack left the first 1,044 MiB of <code>hiberfil.sys</code> all zeros), then put a clean Windows 11 install on a <strong>64GB SD card</strong>, hooked up a Raspberry Pi Debug Probe (<code>COM5 @ 1.5 Mbps</code>, live <code>kd.exe</code>), and started an <strong>8+ hour</strong> overnight marathon of hard power-offs and power-button presses.</p>
+
+<p>It felt like a five-boss rush—and the last three bosses turned out to be <strong>native Windows 11 24H2 bugs</strong>:</p>
+
+<div class="table-wrap"><table>
+<thead><tr><th>Boss</th><th>Symptom / Bugcheck</th><th>Root cause &amp; fix</th></tr></thead>
+<tbody>
+<tr><td><strong>#1</strong></td><td><code>0x7B</code> booting from SD</td><td>Closed-source BL31 v1.56 lacks <code>RK_SIP_SDMMC</code>, so <code>dwcmshc</code> couldn&#x27;t set clocks → switched to open-source TF-A v2.15</td></tr>
+<tr><td><strong>#2</strong></td><td><code>winresume.efi</code> <code>0xC0000411</code> (memory map drift)</td><td><code>edk2-rk3588</code>&#x27;s <code>MemoryTypeInformation</code> buckets were too small; 4K GOP framebuffer fragmented into 13 chunks and shifted 64 KiB across boots → 5-line PCD bump collapsed it to 1 chunk, 0 drift</td></tr>
+<tr><td><strong>#3</strong></td><td>8-core resume hangs at <code>Checkpoint 0x9F</code> / <code>0x5C (0x2001)</code></td><td>Live <code>kd.exe</code> confirmed a <strong>native MS 26100 bare-metal EL2 bug</strong>: <code>winload.efi</code> puts its EL2→EL1 drop trampoline (Microvisor, PA <code>0x0097486C</code>) in <code>HalpLowStub</code>, but never marks it for early resume; after cold power-off, PA <code>0x97486C</code> is all zeros (<code>UDF #0</code>), CPU 1 wakes at EL2 via PSCI <code>CPU_ON</code>, jumps straight into <code>UDF #0</code> and dies, and CPU 0 bugchecks after 10s</td></tr>
+<tr><td><strong>#4</strong></td><td>1-core bypasses APs, then hits <code>0x50</code> at <code>Checkpoint 27</code></td><td>Disassembling <code>dumpsdport.sys</code> caught a <strong>native MS 24H2 bug</strong>: it calls <code>PoSetHiberRange</code> on <code>DumpContext</code> and <code>ScatterGatherBuffer</code>, but forgets five <code>NonPagedPool</code> helper buffers (<code>SlotExtension</code>, <code>MiniportInitData</code>, <code>ScratchMdl</code>, <code>ScratchBuffer</code>, <code>DmaVirtualAddress</code>), reading uninitialized RAM on resume! Marking those 5 regions <code>PO_MEM_BOOT_PHASE (0x10000)</code> in <code>dwcmshc</code> finally wrote a real SD minidump and read the entire 5.12GB hiberfile</td></tr>
+<tr><td><strong>#5</strong></td><td>Full memory restored, then <code>0x9F (0x3)</code> at <code>Checkpoint 33</code></td><td>Disassembling <code>ntoskrnl.exe</code> caught a <strong>native 24H2 kernel vs. <code>sdport.sys</code> deadlock</strong>: 24H2 defaults <code>PoFxSystemIrpWaitForReportDevicePowered = 1</code>, waiting forever for <code>sdport.sys</code> to call <code>PoFxReportDevicePoweredOn</code>—which <code>sdport.sys</code> skips because it holds <code>hiberfil.sys</code> and never enters D3 (and Microsoft&#x27;s own <code>DisableRuntimePower=1</code> crashes at boot with <code>0xD1</code> on a NULL <code>PoHandle</code>). Setting the kernel key to <code>0</code> brought <strong>1-core real S4 back 100% alive (<code>PID 7324</code> survived cold power-off!)</strong></td></tr>
+</tbody>
+</table></div>
+
+<p>Digging further into <code>ntoskrnl.exe</code> turned up <code>MultiPhaseResumeDisabled = 1</code>, pulling those 5 Microvisor pages into the boot resume phase—<strong>without touching firmware and while keeping EL2, 8-core bare-metal S4 passed for the first time!</strong> (<code>timeout.exe</code>, <code>PID 9408</code>, survived cold power-off with CPU0–CPU7 affinity verified.)</p>
+
+<p>Yet turning Hyper-V back on (<code>HV1</code>/<code>HV2</code>) to chase the holy grail of <strong>&quot;8 cores + Hyper-V + real S4&quot;</strong> hit a brick wall: under <code>bootdebug</code>, <code>winresume</code> populated every transition parameter cleanly (<code>HV=1</code>, entry <code>0x02A00000</code>, <code>HVC #4</code> opcode intact) and hit final <code>BlBdStop</code>, then froze forever on the Radxa logo, leaving only <code>Checkpoint = 144 (0x90)</code>.</p>
+
+<p>After an all-nighter and countless hard power cycles: NVMe still couldn&#x27;t survive the IRQ storm, and SD still couldn&#x27;t run Hyper-V alongside S4.</p>
+
+<p>Screw it—time to open-source it.</p>
+
+<hr>
+
+<h2 id="6-open-source-it-anyway-taming-2-118m-lines-of-ai-generated-complexity">6. &quot;Open-source it anyway&quot; → Taming 2.118M lines of AI-generated complexity</h2>
+
+<p>On December 21, 2026, I pushed <a href="https://github.com/Meari-Prototype/rk3588gpu-win" target="_blank" rel="noopener"><code>rk3588gpu-win</code></a> (<code>30.26.1221.132</code>) to GitHub, followed the next day by Windows 11 26H2 (Build 26300) support (fixing Code 31 on 26300&#x27;s new I2C interface v2 query and <code>E_NOINTERFACE</code> when the newer D3D12 runtime saw MPEG-1 in the decode profile list).</p>
+
+<p>This is a good place to be completely honest about <strong>AI&#x27;s role in this project</strong>—no hype, no hiding it.</p>
+
+<p>Physically, there is no way one person builds an EDK2 board port, a WiFiCx driver, and a full WDDM 3.0 GPU stack in three months without multi-model coding agents (the clean-room system-wide D3D12 UMD alone is ~210k LOC of implementation + ~500k LOC of tests). The public README states it plainly: <code>DeepSeek-V4.1-Flash</code> wrote over 70% of the code, tag-teaming with GLM, Claude, GPT, Gemini, Kimi, and Qwen—a dozen-plus instances running nearly 24/7 for 75+ days. At list API pricing, that burned <strong>over $20,000 / 100B+ tokens</strong>; thanks to free token grants and flat-rate subscriptions, my actual out-of-pocket spend was <strong>under $1,000</strong> (though those 5-hour quota reset windows completely wrecked my sleep schedule). Around this <strong>single physical board</strong>, I built a local orchestrator called <code>gw</code>: multi-slot git worktrees producing diffs in parallel, &lt;30s host fast-checks, and a serialized board queue that packages → pushes over SSH → judges screenshots via the Linkr KVM → auto-boots back into Armbian to grab logs on BSOD.</p>
+
+<p>I know it lacks that pre-AI &quot;hand-crafted lone wizard&quot; mystique, but it proves what&#x27;s possible—shipping a working driver first and refactoring for readability long-term beats having no driver at all. And the hangover from AI velocity is 100% real: <strong>exploding structural complexity, and &quot;all unit tests green, real games still explode.&quot;</strong></p>
+
+<p>Around launch week, I stopped adding features and focused strictly on <strong>paying down complexity and fixing real bugs</strong>:</p>
+
+<ul>
+<li><strong>100% full-repo audit:</strong> Split <code>gpu-win</code> (1,323 files / 840k LOC) and the <code>mesa</code> delta (2,120 files / +1.278M LOC) into 53 modules (<strong>3,443 files, 2.118M lines total</strong>) and audited every single one, turning up <strong>815 issues—90 of them P0</strong> (integer wraparound OOB, paged memory writes under spinlocks, lockless cross-thread teardown UAFs, even command injection in a deploy script).</li>
+<li><strong>Hard gates &amp; structural surgery:</strong> Added static ratchets to <code>gw test</code>—<strong>functions with cyclomatic complexity &gt; 50 can only go down, never up</strong>, dead-function lists, <code>ruff</code> checks; split the monolithic <code>rk3588gpu_wddm.h</code> umbrella header into <code>_core</code>/<code>_disp</code>/<code>_video</code>, pulled WDDM hooks out of upstream PanVK / Gallium / WSI files, and broke circular dependencies.</li>
+<li><strong>Real games exposing &quot;passing on paper&quot;</strong> (shipped in <code>30.26.1227.609</code>):
+<ul>
+<li><strong><em>Slay the Spire</em> (OpenGL via Zink):</strong> Every renderable texture bloated VRAM by <strong>29×</strong>, blowing through 5.4 GB in 15 seconds with <code>out of descriptor memory</code> and washing out the window alpha; fixed down to ~1.5 GB peak / ~950 MB steady;
+<figure class="figure-compact">
+  <img src="./images/opengl-slay-the-spire.jpg" alt="Slay the Spire running via OpenGL/Zink on RK3588 Windows 11 ARM64" loading="lazy">
+  <figcaption><em>Slay the Spire</em> (OpenGL via Zink) after fixing the 29× VRAM bloat and washed-out window alpha.</figcaption>
+</figure>
+</li>
+<li><strong><em>Civilization VI</em> (D3D12):</strong> Creating a 126 MiB heap threw <code>E_OUTOFMEMORY</code> because app heaps and internal driver buffers fragmented the same ~4 GiB GPU VA window; splitting out a dedicated internal VA window + fenced reclamation got matches loading cleanly;</li>
+<li><strong><em>Satisfactory</em> (Vulkan):</strong> Device lost after a 5-second hang because <code>vkCmdResetEvent</code> cleared events before waits on sibling subqueues finished;</li>
+<li><strong>Infinite-loop TDR under HAGS:</strong> With HAGS enabled, a wedged preemption was reported as success, so apps never got <code>DXGI_ERROR_DEVICE_HUNG</code>;</li>
+<li><strong>Slow wake under SD write load:</strong> Powering the GPU back up synchronously waited on kernel log flushes—stalling &gt;2s triggered an adapter reset.</li>
+</ul></li>
+</ul>
+
+<hr>
+
+<h2 id="7-sharing-on-discord-a-week-later-a-half-right-apology-that-clicked-every-piece-into-place">7. Sharing on Discord a week later: a half-right apology that clicked every piece into place</h2>
+
+<p>A week after open-sourcing, I had mostly put hibernate and NVMe out of my mind. Originally I only meant to ramble about my progress on X—until X suddenly suspended my account for <strong>&quot;inauthentic behavior&quot;</strong> (still unappealed). The only thing I can think of that looked &quot;inauthentic&quot; is browsing X from my phone and from my home PC over RustDesk at the same time. It felt like a cursed creepypasta of unwritten rules: X&#x27;s TOS doesn&#x27;t forbid using your own remote desktop—even notoriously trigger-happy Claude doesn&#x27;t care when I use RustDesk—yet X nuked my account. Worse, my casual rant posts got maybe ~100 impressions and one or two likes, with a familiar mutual replying every third or fourth post. What kind of bot farm lives on <em>those</em> numbers?!</p>
+
+<p>Forced to branch out to other communities, I posted <code>rk3588gpu-win</code> in the Windows on R Discord <code>#development</code> channel just to compare notes. (Pleasantly, <strong>mr4g</strong> quickly got display control, WebGL, and even a <strong>180Hz</strong> monitor working on an <strong>Orange Pi 5 Plus</strong>—adding: <em>&quot;Minecraft runs just as bad as it does on Linux, but I guess it&#x27;s a mobile gpu so whatever lol.&quot;</em>)</p>
+
+<p>While we were chatting, another member, <strong>star</strong>, casually dropped a request: <em>&quot;see if you can fix the issue with MSI interrupts on RK3588.&quot;</em></p>
+
+<p>I stared at the screen: NVMe IRQ storms, the EL2 vs. virtualization trade-off—wasn&#x27;t that the exact corner I&#x27;d already been poking at? Since I don&#x27;t write English, I explained what I remembered to web Gemini to translate—and the resulting reply made it sound like I already had working WIP implementations for both GICv2m and an EL2 ITS shim.</p>
+
+<p>Before long, <strong>Mario</strong>, the core maintainer of <code>edk2-rk3588</code>, replied with one line:</p>
+
+<blockquote>
+<p><strong>&quot;How&#x27;d you get gicv2m working?&quot;</strong></p>
+</blockquote>
+
+<p>Thinking all the symptoms matched and I really had worked on this, I went back to my repo to take inventory of what was left. Looking closely at the tree, the architecture looked noticeably less finished than I&#x27;d made it sound (all the hardest groundwork was actually done—otherwise I couldn&#x27;t have compiled the first working shim patch in under two hours later—but on disk it was nowhere near &quot;working&quot;): my earlier 8-hour sprint had been SD-card 8-core S4 and TF-A EL policy patches without ITS trapping, while my <code>msi-v2m</code> branch (declaring a MADT GIC MSI Frame at GIC-600&#x27;s GICA alias <code>0xFE610000</code> using the TRM&#x27;s truly reserved <strong>INTIDs 456–511</strong>—incidentally finding that mainline Linux&#x27;s <code>424 56</code> collides with 30 real peripheral IRQs like USB PHY, PMIC, and TSADC—plus disassembling Windows 26100&#x27;s <code>HalpGic3DescribeLines</code> to verify that with <code>SPI_COUNT_BASE_SELECT</code> set, Windows skips <code>MSI_TYPER</code>/<code>MSI_IIDR</code> and treats <code>Base + 0x40</code> directly as a doorbell) had only been built offline and <strong>never tested on real hardware to see if PCIe could actually reach GICA</strong>. Bluffing is never a good look, so I immediately posted an apology and laid out the exact state of my code.</p>
+
+<p>After reading the clarification, Mario calmly delivered the verdict:</p>
+
+<blockquote>
+<p><strong>&quot;Yeah it doesn&#x27;t. Something in the interconnect filters MSI writes exclusively to the ITS region. And as far as I looked there&#x27;s no magic flag to fix that.&quot;</strong></p>
+</blockquote>
+
+<p>Mario was almost certainly right—but I had zero idea <em>why</em> at the silicon level, and I couldn&#x27;t just leave it as a black-box conclusion. So, per usual: <strong>&quot;nothing left to do but run headfirst into the wall on real hardware and see what breaks.&quot;</strong></p>
+
+<p>I ran <strong>22 hardware experiments</strong> back-to-back on the ROCK 5T (Linux <code>/dev/mem</code> probes, <code>setpci</code> retargeting the RTL8852BE&#x27;s MSI address, GIC-600 <code>GITS_OPR</code> Track/Trial hardware tracing, UEFI Shell register readbacks, and NVMe benchmarks) and wrote up a <a href="https://github.com/Meari-Prototype/rk3588-its-shim-doorbell/blob/main/notes/pcie-gica-reachability.md" target="_blank" rel="noopener">full reachability &amp; exploitability report</a>. Running into that wall ended up illuminating the entire architecture.</p>
+
+<p>Those 22 experiments didn&#x27;t just confirm Mario word for word—they also revealed a funny twist: <strong>my apology had only been half-needed. The code wasn&#x27;t finished yet, sure, but my original instinct linking NVMe IRQ storms and the EL2 virtualization trade-off was dead-on. I&#x27;d scared myself for nothing.</strong></p>
+
+<h3 id="7-1-the-silicon-truth-a-gic-600-its-bypass-switch-inline-behind-pcie">7.1 The silicon truth: a GIC-600 ITS bypass switch inline behind PCIe</h3>
+
+<pre><code class="language-text">PCIe RC AXI Master (AWUSER = raw 16-bit RID)
+   |
+   v
+GIC-600 ITS ACE-Lite Slave -- Bypass: axaddr[34:16] == PHP_GRF_ITS_TADDRn?
+   |                                  |
+   | No                               | Yes (and page offset == 0x40)
+   v                                  v
+ITS ACE-Lite Master               ITS internal translation -&gt; LPI -&gt; GICR
+   |
+   v
+SoC Interconnect: memory-like targets only (DRAM, SYSTEM_SRAM);
+                  GICD / GICA / GICR / DBI / peripherals silently dropped!</code></pre>
+
+<p>The smoking gun was a causal test on <code>PHP_GRF_ITS_TADDR0</code>: changing <code>TADDR0</code> from the default <code>0x0fe65</code> to the GICA page <code>0x0fe61</code> and letting the Wi-Fi NIC write <code>0xFE610040</code> immediately incremented interrupts by +48—not as SPIs, but intercepted mid-flight by ITS0 as <strong>LPIs</strong>. Pointing <code>TADDR0</code> at a normal DRAM page caused NIC writes to leave DRAM completely untouched (intercepted by ITS0), while the original <code>0xFE650040</code> went dead instantly!</p>
+
+<p>Case closed: <strong>direct-write GICv2m/MBI is physically impossible on RK3588</strong> (the DWC controller&#x27;s internal iMSI-RX isn&#x27;t wired up either, reading 0). Through normal hardware paths, <strong>GIC-600 ITS</strong> looked like the only road to MSI on Windows.</p>
+
+<h3 id="7-2-why-enabling-its-directly-kills-windows-lying-hardware-meets-a-stubborn-hal">7.2 Why enabling ITS directly kills Windows: lying hardware meets a stubborn HAL</h3>
+
+<p>UEFI Shell readback tests plus offline disassembly of <code>ntkrnlmp.exe</code> (<code>26100.9457</code>, <code>HalpItsInitialize</code> and <code>HalpGic3InitializeLocalUnit</code>) revealed a match made in hell:</p>
+
+<ol>
+<li><strong>The hardware openly lies:</strong> The GIC architecture lets non-coherent implementations make <code>Shareability</code> read-only <code>Non-shareable</code> to warn the OS. On RK3588, <code>GITS_CBASER</code>, <code>GITS_BASERn</code>, <code>GICR_PROPBASER</code>, and <code>GICR_PENDBASER</code> all <strong>read back <code>Inner Shareable + Write-Back</code> verbatim</strong>; <code>GITS_FCTLR.DMA</code> is unimplemented (writes 1, reads 0).</li>
+<li><strong>Windows HAL refuses to budge:</strong>
+<ul>
+<li>Hardcodes <code>0xB8E0000000000400</code> (<code>Inner Shareable + WaWb</code>) on register writes, with its sole erratum branch reserved for Qualcomm QDF2400;</li>
+<li>On readback, <strong>only checks <code>InnerCache == 7</code></strong>—anything else triggers <code>KeBugCheck2(0x5C)</code> immediately (it never even checks <code>Shareability</code>);</li>
+<li>Allocates command queues, Device/Collection tables, and LPI property tables <code>MmCached</code>, with <strong>zero <code>DC</code>/<code>IC</code> cache maintenance instructions anywhere</strong> in its GIC/ITS code;</li>
+<li>Polls <code>GITS_CREADR</code> at high IRQL after submitting commands, <strong>with no timeout and without checking the Stalled bit</strong>.</li>
+</ul></li>
+</ol>
+
+<p>Expose ITS unmodified and the outcome is guaranteed: commands sit stuck in CPU caches, ITS reads stale RAM and stalls, and HAL spins forever at high IRQL. Instant boot hang.</p>
+
+<h3 id="7-3-the-aha-moment-every-bug-i-d-been-fighting-was-the-same-bug">7.3 The aha moment: every bug I&#x27;d been fighting was the same bug</h3>
+
+<p>For good measure, I ran an <code>MSI-X</code> vs. <code>INTx</code> comparison on Armbian using the same Kingston NV2 (toggling only <code>pci=nomsi</code>):</p>
+
+<div class="table-wrap"><table>
+<thead><tr><th>Workload</th><th>MSI-X (9 vectors, 1 queue/core)</th><th>INTx (single shared line)</th></tr></thead>
+<tbody>
+<tr><td>4K random read, 1 thread, 200 GB</td><td>7,402 IOPS, 135 µs latency</td><td>6,107 IOPS, <strong>164 µs latency (+21%)</strong></td></tr>
+<tr><td><strong>4K random read, 32 threads, 1 GB</strong></td><td>83,042 IOPS; IRQs spread across 8 cores (7–16% busy each)</td><td>86,886 IOPS; <strong>all IRQs slammed onto little core CPU0 (65% busy!)</strong></td></tr>
+</tbody>
+</table></div>
+
+<p>Looking at those numbers next to the two NVMe <code>0x133</code> crashes that had haunted me for months:</p>
+
+<ol>
+<li><strong>Heavy-I/O <code>0x133</code> during setup:</strong> INTx piles every completion onto Cortex-A55 CPU0 until the watchdog fires;</li>
+<li><strong>960k/sec <code>0x133</code> on NVMe hibernate resume:</strong> The controller occasionally misses a doorbell ack; under <strong>level-triggered INTx</strong>, the line stays asserted forever while the driver thinks it already acked, spinning nearly a million ISRs per second.</li>
+</ol>
+
+<p><strong>Under MSI-X, both failure modes vanish structurally:</strong> completions fan out across cores, and NVMe MSI-X only fires a message when new completions arrive—a missed doorbell can never wedge a line high.</p>
+
+<p>That left one clean, non-invasive path forward—an <strong>ARM64 EL2 shim (<code>its-shim</code>)</strong>:</p>
+
+<ul>
+<li>Take over EL2 before <code>bootmgfw.efi</code> runs and boot Windows in EL1;</li>
+<li>Use ARMv8 Stage-2 page tables to trap only <strong>10 4KB pages</strong> (2 ITS control frames + 8 CPU GICR <code>RD_base</code> pages—zero trapping on translation frames or SGI/PPIs, zero data-path overhead);</li>
+<li>Intercept writes to <code>CBASER/BASER/PROPBASER/PENDBASER</code>, rewrite attributes to <code>Non-shareable + Non-cacheable</code> for the hardware, and return shadow values on reads so Windows&#x27; <code>InnerCache == 7</code> check stays happy;</li>
+<li>Trap <code>GITS_CWRITER</code>: whenever Windows submits commands, flush new commands, the LPI property table, and any new <code>MAPD</code> ITT with <code>DC CIVAC</code> before forwarding the write;</li>
+<li>Set <code>HCR_EL2.TSC = 1</code> to intercept secondary <code>SMC CPU_ON</code> calls so all 8 cores join the shim;</li>
+<li>Since EL2 can only have one owner, expose two clean modes switched via a UEFI variable (<code>ItsShimMode</code>) + full reboot: <strong>Virtualization mode (Hyper-V / WSL 2, INTx)</strong> and <strong>MSI mode (EL2 ITS shim, MSI-X + real NVMe hibernate)</strong>.</li>
+</ul>
+
+<p>And then it clicked: <strong>all the low-level EL2 handoff, PSCI <code>CPU_ON</code> interception, <code>winload</code> Microvisor, and <code>ExitBootServices</code> memory-layout plumbing had already been mapped out during my earlier hibernate deep dive!</strong></p>
+
+<h3 id="7-4-getting-the-el2-shim-working">7.4 Getting the EL2 shim working</h3>
+
+<p>The EL2 shim came up on hardware quickly: all five PCIe segments on Windows 11 (<code>26100.9457</code>) switched to ITS MSI/MSI-X, NVMe got <strong>9 native MSIs</strong> spread cleanly across cores, and <strong>real Windows S4 hibernation on NVMe resumed on the first try</strong> (with <code>PoFxSystemIrpWaitForReportDevicePowered = 0</code> and <code>ResumeCapable = 0</code>)—while flipping back to INTx under identical conditions reproduced the <code>0x133</code> storm right on cue.</p>
+
+<p>Along the way I ran into and fixed three more gems:</p>
+
+<ol>
+<li>Booting Windows with ITS initially BSODed <code>0x7B</code> because MCFG offsets single-device segments, and IORT had to apply the exact same offset;</li>
+<li>TF-A v2.13–v2.15&#x27;s <code>CPU_ON</code> writes the entry address to the target core <em>before</em> checking whether it&#x27;s actually off (fixed upstream in v2.16.0), so the shim had to check first;</li>
+<li>Upstream EDK2&#x27;s <code>ArmMmuLib</code> forgets to invalidate the instruction cache after re-enabling the MMU under EL1 + Stage-2, causing intermittent <code>ESR 0x02000000</code> synchronous exceptions on warm reset—adding <code>ic iallu; dsb nsh; isb</code> made 6 consecutive warm resets pass cleanly.</li>
+</ol>
+
+<p>With a helper script (<code>rock5t-mode.ps1</code>) toggling between Virtualization and MSI mode in one command, the story could have ended right here—with just one lingering compromise: EL2 remained exclusive, so <strong>Hyper-V / WSL 2 / VBS and MSI still couldn&#x27;t coexist</strong>.</p>
+
+<h3 id="7-5-side-quest-actually-building-mario-s-hacky-idea">7.5 Side quest: actually building Mario&#x27;s hacky idea</h3>
+
+<p>When I shared the results back on Discord, <strong>Mario</strong> tossed out an idea:</p>
+
+<figure class="figure-compact">
+  <img src="./images/mario-mcu-doorbell-idea.png" alt="Mario on Discord: A crazy idea (so you keep EL2 free) would be to reserve some DRAM pages for each message vector (in the layout of a v2m frame), let one of the spare MCU cores poll those doorbells and just forward the SETSPI writes. So you would have an entry for each SPI in MADT, along with its v2m frame page." loading="lazy">
+  <figcaption>Mario&#x27;s Discord message proposing the spare-MCU DRAM doorbell forwarder.</figcaption>
+</figure>
+
+<p>Honestly, my first reaction was that this was <strong>pretty hacky</strong>: hijacking the on-chip <code>PMU_M0</code> ties you to open-source TF-A (losing compatibility with Rockchip&#x27;s closed-source <code>rkbin</code> BL31 and its complete DDR DVFS/power management), adds tens of microseconds of polling latency, and continuously reads DRAM.</p>
+
+<p>Still, my 22 tests had already proved PCIe <em>can</em> write DRAM, my Windows 26100 disassembly had already proved MADT <code>Flags bit0 = 1</code> skips <code>MSI_IIDR</code> and writes straight to <code>+0x40</code>, and there really was an idle <strong>Cortex-M0 (<code>PMU_M0</code>)</strong> sitting right there in the RK3588 PMU. With all the pieces lined up, purely out of curiosity, <strong>I figured this spare Cortex-M0 doorbell trick ought to actually work</strong>—so I went ahead and built it: BL31 loads a ~<strong>572-byte</strong> bare-metal Armv6-M binary into firewall-isolated secure SRAM, reserves 55 fake GICv2m slot pages in DRAM (using the TRM&#x27;s genuinely reserved INTIDs 456–511, skipping HDMI-RX) declared in ACPI MADT, and has <code>PMU_M0</code> poll the doorbell words and forward writes to <code>GICD_SETSPI_NSR</code> as edge-triggered SPIs.</p>
+
+<p>It worked on the very first hardware run: zero EL2 usage, zero A76/A55 core usage, and <strong>Hyper-V + <code>VBS=2</code> + 9 native NVMe MSIs + 8-core multi-phase Windows S4 hibernation all coexisted cleanly</strong> (sequential disk copies and gigabit TCP showed no meaningful throughput drop, and I even tacked on an optional open-TF-A patch fixing Armbian 6.1 <code>echo mem</code> suspend/resume).</p>
+
+<p>Both approaches are now open-sourced together in <a href="https://github.com/Meari-Prototype/rk3588-its-shim-doorbell" target="_blank" rel="noopener"><code>Meari-Prototype/rk3588-its-shim-doorbell</code></a>: pick the <strong>EL2 ITS shim</strong> if you want zero extra interrupt latency, full vector capacity, or official closed-source BL31; flip on the <strong>PMU_M0 doorbell forwarder</strong> if you really want <strong>Hyper-V / WSL 2 / VBS + PCIe MSI + real NVMe hibernate</strong> all at once and can live with its hacky trade-offs.</p>
+
+<p>Right after pushing the repo, I scrolled back up on Discord, quoted <strong>star</strong>&#x27;s message from five days earlier, and replied with three words: <strong>&quot;yes i can.&quot;</strong></p>
+
+<figure class="figure-compact">
+  <div class="figure-stack">
+    <img src="./images/discord-star-request.png" alt="Discord message from star asking to fix RK3588 MSI interrupts" loading="lazy">
+    <img src="./images/discord-yes-i-can.png" alt="Reply five days later quoting star: yes i can" loading="lazy">
+  </div>
+  <figcaption>Five days apart on Discord: from <em>"see if you can fix the issue with MSI interrupts on RK3588"</em> to <em>"yes i can."</em></figcaption>
+</figure>
+
+<hr>
+
+<h2 id="epilogue-that-diy-surface">Epilogue: That DIY &quot;Surface&quot;</h2>
+
+<p>Looking back, the GPU driver that GPT gave a <code>1.5/10</code>—nearly convincing me I&#x27;d built a flashy piece of e-waste—ended up covered by CNX Software (<a href="https://www.cnx-software.com/2026/12/29/rockchip-rk3588-gets-more-open-source-windows-11-gpu-vpu-drivers/" target="_blank" rel="noopener">Rockchip RK3588 gets more open-source Windows 11 GPU &amp; VPU drivers</a>). Even more surprisingly, <a href="https://x.com/fadis_/status/2138266193161068871" target="_blank" rel="noopener"><code>@fadis_</code></a>—the Japanese graphics developer who literally wrote books on Vulkan ray tracing and running Vulkan on Raspberry Pi—shared the article and called me a <strong>&quot;猛者&quot;</strong> (<em>mosa</em>, roughly &quot;hardcore veteran / absolute madlad&quot;). As for the remaining pieces, a 3-core NPU driver and inference stack is nearly ready (just awaiting a final adversarial review before release), and a planned CPU DVFS frequency-scaling driver is underway too (oh, and open-source RK3588 HDMI 2.1 FRL patches just landed on the mailing list—the next 4K@120 yak is already waiting at the door). Eventually, I plan to bundle everything into a single ready-to-boot ISO so anyone can drop a blank NVMe drive or SD card in and get a complete Windows 11 ARM64 experience without retracing my last few months.</p>
+
+<p>Look back at that absurd summary from the top: An RK3588 box in my backpack that doubles as a soft router, all-flash NAS / NVMe enclosure, HDMI capture card, triple-display desktop, local LLM box, game console, mobile hotspot, and VM sandbox, tethered to a PD cable and power bank (UPS), while I open an <strong>iPad + Magic Keyboard</strong> in class to use native <strong>Windows 11 ARM64</strong>—every single bit of it an accidental byproduct of just trying to take this board to class.</p>
+
+<p>So, did I ever actually bring this DIY &quot;Surface&quot; to class?</p>
+
+<p><strong>I took it to class exactly once—and then the campus Wi-Fi mysteriously fixed itself, so I happily went back to remoting into my home PC from the iPad. For the cherry on top of the dark comedy: about a week before I open-sourced the GPU driver, my part-time workplace approved a dedicated Windows laptop for me… the kind I&#x27;m allowed to take home.</strong></p>
+
+<hr>
+
+<h2 id="repositories-upstream-prs">Repositories &amp; Upstream PRs</h2>
+
+<ul>
+<li><strong>PCIe MSI firmware (EL2 ITS shim + PMU_M0 doorbell):</strong> <a href="https://github.com/Meari-Prototype/rk3588-its-shim-doorbell" target="_blank" rel="noopener"><code>Meari-Prototype/rk3588-its-shim-doorbell</code></a> (EDK2 patches BSD-2-Clause-Patent / TF-A patches BSD-3-Clause / docs &amp; scripts MIT; enables Windows 11 MSI/MSI-X, Hyper-V/VBS, and NVMe S4 hibernate)</li>
+<li><strong>Wi-Fi / Bluetooth driver:</strong> <a href="https://github.com/Meari-Prototype/rtw89-win" target="_blank" rel="noopener"><code>Meari-Prototype/rtw89-win</code></a> (BSD-3-Clause; RTL8852BE WiFiCx + <code>rtkbtflt</code> Bluetooth filter)</li>
+<li><strong>GPU driver (KMD + display + video + GPU-PV):</strong> <a href="https://github.com/Meari-Prototype/rk3588gpu-win" target="_blank" rel="noopener"><code>Meari-Prototype/rk3588gpu-win</code></a> (MIT; WDDM 3.0)</li>
+<li><strong>User-mode graphics fork:</strong> <a href="https://github.com/Meari-Prototype/rk3588gpu-mesa" target="_blank" rel="noopener"><code>Meari-Prototype/rk3588gpu-mesa</code></a> (Mesa 26.0.8; D3D9/11/12, PanVK, Zink, Rusticl)</li>
+<li><strong>Upstream UEFI contributions</strong> (<a href="https://github.com/edk2-porting/edk2-rk3588" target="_blank" rel="noopener"><code>edk2-porting/edk2-rk3588</code></a>):
+<ul>
+<li><code>#291</code> I2S0 MCLK output fix</li>
+<li><code>#292</code> Non-contiguous &gt;4GB RAM mapping via <code>RKATAG_DDR_MEM</code> (required for 12GB boards)</li>
+<li><code>#293</code> Radxa ROCK 5T board support</li>
+<li><code>#294</code> Issue: fan stalls at low duty under 4ms PWM period</li>
+<li><code>#295</code> TSADC init + ACPI thermal zone</li>
+</ul></li>
+<li><strong>Upstream community driver contributions</strong> (<a href="https://github.com/worproject/Rockchip-Windows-Drivers" target="_blank" rel="noopener"><code>worproject/Rockchip-Windows-Drivers</code></a>):
+<ul>
+<li><code>#63</code> <code>rk3588tsadc</code> thermal sensor driver</li>
+<li><code>#64</code> / <code>#65</code> <code>csaudiork3x</code> HDMI jack &amp; DP0 (<code>SPDIF_TX2</code>) audio support</li>
+<li><code>#66</code> <code>pl330dma</code> peripheral request ID mapping fix</li>
+<li><code>#67</code> <code>rk3xi2c</code> interrupt DPC handling fix</li>
+</ul></li>
+</ul>
+    </article>
+
+    <footer class="site-footer">
+      <span><a href="../index.html">← All Notes</a></span>
+      <span><a href="./zh/index.html">中文版</a> · <a href="https://github.com/Meari-Prototype" target="_blank" rel="noopener">GitHub</a></span>
+    </footer>
+  </main>
+
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Image zoom">
+    <img id="lightbox-img" src="" alt="">
+  </div>
+
+  <script>
+    (function () {
+      var key = 'meari-theme';
+      var root = document.documentElement;
+      var saved = localStorage.getItem(key);
+      if (saved === 'dark' || saved === 'light') root.setAttribute('data-theme', saved);
+      var btn = document.getElementById('theme-toggle');
+      function label() {
+        var cur = root.getAttribute('data-theme');
+        if (!cur) cur = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        btn.textContent = cur === 'dark' ? 'Light' : 'Dark';
+      }
+      label();
+      btn.addEventListener('click', function () {
+        var cur = root.getAttribute('data-theme') || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+        var next = cur === 'dark' ? 'light' : 'dark';
+        root.setAttribute('data-theme', next);
+        localStorage.setItem(key, next);
+        label();
+      });
+
+      var lb = document.getElementById('lightbox');
+      var lbImg = document.getElementById('lightbox-img');
+      document.querySelectorAll('figure img').forEach(function (img) {
+        img.addEventListener('click', function () {
+          lbImg.src = img.src;
+          lbImg.alt = img.alt;
+          lb.classList.add('open');
+        });
+      });
+      lb.addEventListener('click', function () { lb.classList.remove('open'); });
+      document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') lb.classList.remove('open');
+      });
+    })();
+  </script>
+</body>
+</html>

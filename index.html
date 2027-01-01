@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Meari — Engineering Notes</title>
+  <meta name="description" content="Low-level Windows on ARM64, RK3588 firmware, drivers, and systems engineering notes by Meari.">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="./index.html">Meari</a>
+      <nav class="nav-actions">
+        <a class="nav-link" href="https://github.com/Meari-Prototype" target="_blank" rel="noopener">GitHub</a>
+        <button class="theme-btn" id="theme-toggle" type="button" aria-label="Toggle color theme">Theme</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <h1>Engineering Notes</h1>
+    <p class="home-intro">Low-level firmware, Windows ARM64 drivers, and runaway yak-shaving logs on Rockchip RK3588.</p>
+
+    <ul class="post-list">
+      <li class="post-card">
+        <h2 class="post-card-title">
+          <a href="./rk3588-windows-el2-shim/index.html">I just wanted Windows on my RK3588 for class; I ended up writing an ARM64 EL2 shim</a>
+        </h2>
+        <div class="post-card-meta">2027-01-01 · RK3588 · Windows 11 ARM64 · EDK2 · WDDM 3.0 · GIC-600 ITS</div>
+        <p class="post-card-desc">
+          How wanting to carry a Radxa ROCK 5T and an iPad Pro to class spiraled into an EDK2 board port, a 48-hour WiFiCx driver, an 80-day WDDM 3.0 GPU stack, uncovering three native Windows 11 24H2 hibernation bugs, an ARM64 EL2 ITS shim, and a PMU Cortex-M0 PCIe MSI doorbell forwarder.
+        </p>
+        <div class="post-card-links">
+          <a href="./rk3588-windows-el2-shim/index.html">Read in English →</a>
+          <a href="./rk3588-windows-el2-shim/zh/index.html">阅读中文版 →</a>
+        </div>
+      </li>
+    </ul>
+
+    <footer class="site-footer">
+      <span>Meari-Prototype</span>
+      <span>Static HTML · Zero tracking</span>
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      var key = 'meari-theme';
+      var root = document.documentElement;
+      var saved = localStorage.getItem(key);
+      if (saved === 'dark' || saved === 'light') root.setAttribute('data-theme', saved);
+      var btn = document.getElementById('theme-toggle');
+      function label() {
+        var cur = root.getAttribute('data-theme');
+        if (!cur) cur = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        btn.textContent = cur === 'dark' ? 'Light' : 'Dark';
+      }
+      label();
+      btn.addEventListener('click', function () {
+        var cur = root.getAttribute('data-theme') || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+        var next = cur === 'dark' ? 'light' : 'dark';
+        root.setAttribute('data-theme', next);
+        localStorage.setItem(key, next);
+        label();
+      });
+    })();
+  </script>
+</body>
+</html>
